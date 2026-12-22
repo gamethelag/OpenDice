@@ -1,4 +1,4 @@
-# Dice STL Maker
+# OpenDice
 
 A browser-based tool for designing and exporting 3D-printable dice. Customize each face with engraved or embossed text and SVG artwork, preview in real time, then download a print-ready STL.
 
@@ -30,8 +30,8 @@ A browser-based tool for designing and exporting 3D-printable dice. Customize ea
 ### Install and run
 
 ```bash
-git clone https://github.com/gamethelag/dice_stl_maker.git
-cd dice_stl_maker
+git clone https://github.com/gamethelag/OpenDice.git
+cd OpenDice
 npm install
 npm run dev
 ```

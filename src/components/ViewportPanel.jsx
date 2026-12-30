@@ -32,7 +32,7 @@ function AxesIcon() {
   )
 }
 
-export function ViewportPanel({ canvasRef, isBuilding, onResetView, onSetGrid, onSetAxes, onToggleBanana }) {
+export function ViewportPanel({ canvasRef, isBuilding, hasDie, onResetView, onSetGrid, onSetAxes, onToggleBanana }) {
   const [gridOn, setGridOn] = useState(true)
   const [axesOn, setAxesOn] = useState(false)
   const [bananaOn, setBananaOn] = useState(false)
@@ -45,21 +45,21 @@ export function ViewportPanel({ canvasRef, isBuilding, onResetView, onSetGrid, o
     <div className="viewport-panel">
       <canvas ref={canvasRef} className="viewport-canvas" />
       {isBuilding && (
-        <div className="building-overlay">
-          <span>Building 3D geometry…</span>
+        <div className={`building-overlay${hasDie ? ' updating' : ''}`} role="status">
+          <span>{hasDie ? 'Updating…' : 'Building your die…'}</span>
         </div>
       )}
       <div className="viewport-side-controls">
-        <button className="btn-side-icon" onClick={onResetView} title="Reset to home view">
+        <button className="btn-side-icon" onClick={onResetView} title="Reset to home view" aria-label="Reset to home view">
           <HomeIcon />
         </button>
-        <button className={`btn-side-icon${gridOn ? ' active' : ''}`} onClick={toggleGrid} title="Toggle ground plane">
+        <button className={`btn-side-icon${gridOn ? ' active' : ''}`} onClick={toggleGrid} title="Toggle ground plane" aria-label="Toggle ground plane">
           <GridIcon />
         </button>
-        <button className={`btn-side-icon${axesOn ? ' active' : ''}`} onClick={toggleAxes} title="Toggle world axes">
+        <button className={`btn-side-icon${axesOn ? ' active' : ''}`} onClick={toggleAxes} title="Toggle world axes" aria-label="Toggle world axes">
           <AxesIcon />
         </button>
-        <button className={`btn-side-icon${bananaOn ? ' active' : ''}`} onClick={toggleBanana} title="Banana for scale">
+        <button className={`btn-side-icon${bananaOn ? ' active' : ''}`} onClick={toggleBanana} title="Banana for scale" aria-label="Banana for scale">
           🍌
         </button>
       </div>

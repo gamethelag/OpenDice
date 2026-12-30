@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import * as jscad from '@jscad/modeling'
+import { toMesh } from '../export/writeSTL.js'
 
 const { geom3, poly3 } = jscad.geometries
 
@@ -23,6 +24,20 @@ export function buildSimpleThreeGeometry(jscadGeom) {
   geo.setAttribute('normal',   new THREE.Float32BufferAttribute(norm, 3))
   geo.computeBoundingSphere()
   return geo
+}
+
+/**
+ * The edges of a solid where it bends by more than this angle. Cuts divide flat
+ * faces into pieces whose corners don't meet, which would show as lines across them.
+ */
+export function outlineOf(solid, degrees) {
+  const { points, triangles } = toMesh(solid)
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(points.flat(), 3))
+  geo.setIndex(triangles.flat())
+  const edges = new THREE.EdgesGeometry(geo, degrees)
+  geo.dispose()
+  return edges
 }
 
 export function jscadToThreeGeometry(jscadGeom, faceDescriptors) {

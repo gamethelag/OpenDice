@@ -1,15 +1,14 @@
-export function Layout({ header, controls, viewport, editor }) {
+export function Layout({ header, panel, viewport, start }) {
   return (
     <div className="app-layout">
       <div className="app-header">{header}</div>
-      <div className="app-controls">{controls}</div>
-      <div className="app-viewport">{viewport}</div>
-      <div className="app-editor">{editor}</div>
+      {start && <div className="app-start">{start}</div>}
+      <div className="app-panel" inert={!!start}>{panel}</div>
+      <div className="app-viewport" inert={!!start}>{viewport}</div>
       <footer className="app-footer">
         <span className="app-footer__credit">Made by Nicholas Manning</span>
-        <span className="app-footer__divider">·</span>
         <a
-          href="https://github.com/gamethelag/dice_stl_maker"
+          href="https://github.com/gamethelag/OpenDice"
           target="_blank"
           rel="noopener noreferrer"
           className="app-footer__link"
@@ -25,7 +24,6 @@ export function Layout({ header, controls, viewport, editor }) {
           </svg>
           View on GitHub
         </a>
-        <span className="app-footer__divider">·</span>
         <span className="app-footer__disclaimer">Built using Generative AI</span>
       </footer>
     </div>

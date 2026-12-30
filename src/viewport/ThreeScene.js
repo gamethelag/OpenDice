@@ -1,7 +1,10 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { createDiceMesh, createEdgesMesh, jscadToThreeGeometry, buildSimpleThreeGeometry } from './DiceMeshBuilder.js'
+import { createDiceMesh, createEdgesMesh, jscadToThreeGeometry, buildSimpleThreeGeometry, outlineOf } from './DiceMeshBuilder.js'
+import { partAt } from '../geometry/diePose.js'
+import { SUPPORT_COLORS } from './supportColors.js'
 import { FacePicker } from './FacePicker.js'
+import { createBanana } from './banana.js'
 
 export class ThreeScene {
   constructor(canvas) {
@@ -13,15 +16,26 @@ export class ThreeScene {
     this._edgesMesh = null
     this._faces = []
     this._classificationFaces = []
+    this._allFaces = []
     this._highlightedFace = -1
     this._setFaceHighlight = null
     this._setFaceTexture = null
     this._setBumpTexture = null
     this._camTargetPos = null
     this._camTargetUp = null
+    this._onFace = false // the camera is tilted to suit a face
     this._faceOverlay = null
     this._banana = null
-    this._supportMeshObj = null
+    this._supports = null
+    this._case = null // the set's tray with its dice, shown instead of the die
+    this._hiddenSupports = [] // kinds left out of the preview
+    this._partFaces = null // set while picking a face, edge or corner
+    this._onColumn = null // set while picking columns
+    this._partMarker = null
+    this._faded = false // the die is see-through, to show its supports
+    this._dieSize = 0
+    this._dieRadius = 0
+    this._dieIsNew = false
     this._dieColor = 0xFF8826
     this._engraveColor = 0x3a2a18
 
@@ -45,16 +59,17 @@ export class ThreeScene {
     this.renderer.autoClear = false
 
     this.scene = new THREE.Scene()
-    this.scene.background = new THREE.Color(0x0d0d0d)
+    this.scene.background = new THREE.Color(0x15171c)
 
     this.camera = new THREE.PerspectiveCamera(45, w / h, 0.1, 1000)
     this.camera.position.set(0, 20, 60)
 
-    this._grid = new THREE.GridHelper(100, 20, 0x2a2a2a, 0x2a2a2a)
+    this._grid = new THREE.GridHelper(200, 40, 0x2f343e, 0x2f343e)
     this._grid.position.y = -25
     this.scene.add(this._grid)
 
     this._axesHelper = new THREE.AxesHelper(20)
+    this._axesHelper.rotation.x = -Math.PI / 2 // named as slicers do, with Z up
     this._axesHelper.visible = false
     this.scene.add(this._axesHelper)
   }
@@ -96,8 +111,9 @@ export class ThreeScene {
     }
 
     addAxis([1, 0, 0], 0xff4444, 'X')
-    addAxis([0, 1, 0], 0x44dd44, 'Y')
-    addAxis([0, 0, 1], 0x4488ff, 'Z')
+    // Named as in the exported file and in slicers, where Z is up. In the scene itself, up is Y.
+    addAxis([0, 0, -1], 0x44dd44, 'Y')
+    addAxis([0, 1, 0], 0x4488ff, 'Z')
 
     this._gizmoScene.add(new THREE.AmbientLight(0xffffff, 2))
   }
@@ -105,9 +121,62 @@ export class ThreeScene {
   _initControls() {
     this.controls = new OrbitControls(this.camera, this.canvas)
     this.controls.enableDamping = true
-    this.controls.dampingFactor = 0.07
+    this.controls.dampingFactor = 0.25  // short glide, so the die keeps up with the mouse
+    this.controls.enablePan = false     // the die always stays in the middle of the view
     this.controls.minDistance = 5
     this.controls.maxDistance = 200
+  }
+
+  /**
+   * OrbitControls only reads camera.up when it is created, but flying to a face
+   * changes it. Without this, dragging afterwards turns about the wrong axis.
+   */
+  _syncControlsUp() {
+    this.controls._quat.setFromUnitVectors(this.camera.up, new THREE.Vector3(0, 1, 0))
+    this.controls._quatInverse.copy(this.controls._quat).invert()
+  }
+
+  /** Match drag speed to the zoom level, so the point you grab follows the mouse */
+  _updateRotateSpeed() {
+    const r = this._dieRadius
+    if (!r) return
+    const toSurface = Math.max(r * 0.2, this.camera.position.distanceTo(this.controls.target) - r)
+    const visibleHeight = 2 * toSurface * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
+    this.controls.rotateSpeed = Math.min(1, visibleHeight / (2 * Math.PI * r))
+  }
+
+  /** One frame of a flight: turn the whole camera, tilt included, part of the way round the die */
+  _flyStep() {
+    const target = this.controls.target
+    const offset = this._camTargetPos.clone().sub(target)
+    const goal = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().lookAt(this._camTargetPos, target, this._camTargetUp))
+    const distance = this.camera.position.distanceTo(target)
+
+    this.camera.quaternion.slerp(goal, 0.06)
+    const radius = THREE.MathUtils.lerp(distance, offset.length(), 0.06)
+    this.camera.position.set(0, 0, radius).applyQuaternion(this.camera.quaternion).add(target)
+    this.camera.up.set(0, 1, 0).applyQuaternion(this.camera.quaternion)
+
+    if (this.camera.quaternion.angleTo(goal) < 0.01 && Math.abs(radius - offset.length()) < 0.01 * radius) {
+      this.camera.position.copy(this._camTargetPos)
+      this.camera.up.copy(this._camTargetUp)
+      this.camera.lookAt(target)
+      this._camTargetPos = null
+      this._camTargetUp = null
+      this._syncControlsUp()
+      this.controls.update()
+    }
+  }
+
+  /** Stop flying as soon as the user takes over */
+  _cancelFlight() {
+    if (!this._camTargetPos) return
+    // Going back upright: don't leave the view tilted halfway
+    if (!this._onFace) this.camera.up.set(0, 1, 0)
+    this._camTargetPos = null
+    this._camTargetUp = null
+    this._syncControlsUp()
   }
 
   _startLoop() {
@@ -115,35 +184,9 @@ export class ThreeScene {
       this._animId = requestAnimationFrame(animate)
 
       if (this._camTargetPos) {
-        // Arc path: compute the quaternion from current direction to target direction,
-        // then apply only a small fraction of it each frame (quaternion slerp from identity).
-        const alpha = 0.045
-        const radius = this.camera.position.length()
-        const currentDir = this.camera.position.clone().normalize()
-        const targetDir  = this._camTargetPos.clone().normalize()
-        const dot = currentDir.dot(targetDir)
-
-        if (dot < 0.9999) {
-          // Quaternion that would rotate all the way from current to target
-          const fullQ = new THREE.Quaternion().setFromUnitVectors(currentDir, targetDir)
-          // Slerp from identity toward fullQ by alpha — gives a small arc step
-          const stepQ = new THREE.Quaternion().slerp(fullQ, alpha)
-          this.camera.position.applyQuaternion(stepQ).normalize().multiplyScalar(radius)
-        }
-
-        this.camera.up.lerp(this._camTargetUp, alpha).normalize()
-        this.camera.lookAt(this.controls.target)
-
-        // Snap and finish when close enough
-        if (currentDir.dot(targetDir) > 0.9998) {
-          this.camera.position.copy(this._camTargetPos)
-          this.camera.up.copy(this._camTargetUp)
-          this.camera.lookAt(this.controls.target)
-          this._camTargetPos = null
-          this._camTargetUp = null
-          this.controls.update()
-        }
+        this._flyStep()
       } else {
+        this._updateRotateSpeed()
         this.controls.update()
       }
 
@@ -157,13 +200,13 @@ export class ThreeScene {
       this.renderer.clear()
       this.renderer.render(this.scene, this.camera)
 
-      // Axis navigator — top-right corner (100×100 CSS px)
+      // Axis navigator — bottom-left corner (100×100 CSS px), clear of the buttons
       const gs = 100
       this._gizmoCamera.position.copy(this.camera.position).normalize().multiplyScalar(3)
       this._gizmoCamera.up.copy(this.camera.up)
       this._gizmoCamera.lookAt(0, 0, 0)
-      this.renderer.setViewport(w - gs, h - gs, gs, gs)
-      this.renderer.setScissor(w - gs, h - gs, gs, gs)
+      this.renderer.setViewport(0, 0, gs, gs)
+      this.renderer.setScissor(0, 0, gs, gs)
       this.renderer.clearDepth()
       this.renderer.render(this._gizmoScene, this._gizmoCamera)
 
@@ -173,38 +216,33 @@ export class ThreeScene {
   }
 
   _bindEvents() {
+    // So that a view that has been replaced stops reacting
+    this._ended = new AbortController()
+    const { signal } = this._ended
     const ro = new ResizeObserver(() => this._onResize())
+    signal.addEventListener('abort', () => ro.disconnect())
     ro.observe(this.canvas.parentElement || this.canvas)
 
-    const orbitRaycaster = new THREE.Raycaster()
+    this.canvas.addEventListener('pointermove', e => {
+      if (this._partFaces) this._markPart(e.buttons ? null : this._partUnder(e))
+      else if (this._onColumn) this._markColumn(e.buttons ? null : this._columnUnder(e))
+    }, { signal })
+    this.canvas.addEventListener('pointerleave', () => { if (this._partFaces || this._onColumn) this._markPart(null) }, { signal })
 
     let downX = 0, downY = 0
     this.canvas.addEventListener('pointerdown', e => {
       downX = e.clientX
       downY = e.clientY
-
-      // Update orbit target to the surface point under the cursor so rotation
-      // pivots around where the user is pointing rather than the die centre.
-      // Skip during animated fly-to sequences.
-      if (!this._camTargetPos && this._solidMesh) {
-        const rect = this.canvas.getBoundingClientRect()
-        const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1
-        const ny = -((e.clientY - rect.top) / rect.height) * 2 + 1
-        orbitRaycaster.setFromCamera(new THREE.Vector2(nx, ny), this.camera)
-        const hits = orbitRaycaster.intersectObject(this._solidMesh, false)
-        if (hits.length > 0) {
-          this.controls.target.copy(hits[0].point)
-          this.controls.update()
-        }
-      }
-    })
+      this._cancelFlight()
+    }, { signal })
+    this.canvas.addEventListener('wheel', () => this._cancelFlight(), { passive: true, signal })
 
     this.canvas.addEventListener('click', e => {
       const dx = e.clientX - downX
       const dy = e.clientY - downY
       if (dx * dx + dy * dy > 25) return  // >5 px movement = drag, not click
       this._handleClick(e)
-    })
+    }, { signal })
   }
 
   _onResize() {
@@ -217,7 +255,115 @@ export class ThreeScene {
     this.renderer.setSize(w, h, false)
   }
 
+  /** Let the user pick a face, edge or corner: onPick gets { stand, on }. Null faces ends it. */
+  setPartPicker(faces, onPick) {
+    this._partFaces = faces
+    this._onPart = onPick
+    this._markPart(null)
+  }
+
+  /** Let the user pick support columns: onPick gets { id, faceIndex, u, v }. Null ends it. */
+  setColumnPicker(onPick) {
+    this._onColumn = onPick
+    this._markPart(null)
+  }
+
+  /** A ray from the camera through the mouse, and the size of a pixel at a distance of 1 */
+  _rayUnder(event) {
+    const box = this.canvas.getBoundingClientRect()
+    const ray = new THREE.Raycaster()
+    ray.setFromCamera(new THREE.Vector2(
+      (event.clientX - box.left) / box.width * 2 - 1, 1 - (event.clientY - box.top) / box.height * 2), this.camera)
+    return { ray, pixel: 2 * Math.tan(this.camera.fov * Math.PI / 360) / box.height }
+  }
+
+  /** The column at the mouse, or just beside it, as they are thin. Not one hidden behind something. */
+  _columnUnder(event) {
+    const { ray, pixel } = this._rayUnder(event)
+    const shown = this._supports?.children.filter(part => part.visible) ?? []
+    const inFront = [...shown.map(part => part.children[0]), ...(this._faded || !this._solidMesh ? [] : [this._solidMesh])]
+    const wall = ray.intersectObjects(inFront.filter(o => !o.parent?.userData.columns?.length), false)[0]?.distance ?? Infinity
+    let found = null, best = Infinity
+    for (const column of shown.flatMap(part => part.userData.columns)) {
+      const path = this._columnPath(column)
+      let off = Infinity, distance = 0
+      path.slice(1).forEach((end, i) => {
+        const onRay = new THREE.Vector3()
+        const d = Math.sqrt(ray.ray.distanceSqToSegment(path[i], end, onRay))
+        if (d < off) { off = d; distance = onRay.distanceTo(ray.ray.origin) }
+      })
+      if (off > Math.max(column.radius, 6 * pixel * distance) || distance - column.radius > wall) continue
+      // The nearest of those right under the mouse, or else the one closest to it
+      const score = off <= column.radius ? distance - 1e6 : off
+      if (score < best) { best = score; found = column }
+    }
+    return found
+  }
+
+  /** From its foot to the die, by way of its bend if it has one */
+  _columnPath({ top, knee, bottom }) {
+    const [x, , z] = knee ?? top
+    return [[x, bottom, z], ...(knee ? [knee] : []), top].map(p => new THREE.Vector3(...p))
+  }
+
+  _markColumn(column) {
+    this._markPart(null)
+    if (!column) return
+    const points = this._columnPath(column)
+    const path = new THREE.CurvePath()
+    points.slice(1).forEach((end, i) => path.add(new THREE.LineCurve3(points[i], end)))
+    this._partMarker = new THREE.Mesh(
+      new THREE.TubeGeometry(path, 40, column.radius * 1.3, 16),
+      new THREE.MeshBasicMaterial({ color: 0xff5a4d, depthTest: false }))
+    this._partMarker.renderOrder = 10
+    this.canvas.style.cursor = 'pointer'
+    this.scene.add(this._partMarker)
+  }
+
+  _partUnder(event) {
+    const { ray, pixel } = this._rayUnder(event)
+    return partAt(this._partFaces, ray.ray.origin.toArray(), ray.ray.direction.toArray(), distance => distance * pixel)
+  }
+
+  /** Light up a part of the die, or nothing */
+  _markPart(part) {
+    if (this._partMarker) {
+      this.scene.remove(this._partMarker)
+      this._partMarker.geometry.dispose()
+      this._partMarker.material.dispose()
+      this._partMarker = null
+    }
+    this.canvas.style.cursor = part ? 'pointer' : ''
+    if (!part) return
+    const points = part.points.map(p => new THREE.Vector3(...p))
+    const thick = this.camera.position.distanceTo(points[0]) * 0.006
+    let geo
+    if (part.stand === 'point') geo = new THREE.SphereGeometry(thick * 1.7, 20, 14).translate(...part.points[0])
+    else if (part.stand === 'edge') geo = new THREE.TubeGeometry(new THREE.LineCurve3(...points), 1, thick * 0.8, 10)
+    else {
+      geo = new THREE.BufferGeometry().setFromPoints(points)
+      geo.setIndex(points.slice(2).flatMap((_, i) => [0, i + 1, i + 2]))
+    }
+    this._partMarker = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+      color: 0xffffff, transparent: true, opacity: part.stand === 'face' ? 0.45 : 1, side: THREE.DoubleSide, depthTest: false,
+    }))
+    this._partMarker.renderOrder = 10
+    this.scene.add(this._partMarker)
+  }
+
   _handleClick(event) {
+    if (this._case) return
+    if (this._partFaces) {
+      const part = this._partUnder(event)
+      if (part) this._onPart(part)
+      return
+    }
+    if (this._onColumn) {
+      const column = this._columnUnder(event)
+      this._markPart(null)
+      if (column) this._onColumn({ id: column.id, ...this.picker.locate(new THREE.Vector3(...column.top)) })
+      return
+    }
     const { faceIndex, u, v } = this.picker.pick(event)
     if (faceIndex >= 0) {
       // Callback returns false to suppress camera focus (used in pin placement mode)
@@ -238,52 +384,149 @@ export class ThreeScene {
     }
   }
 
-  setDie(faces, classificationFaces) {
+  setDie(faces, classificationFaces, allFaces) {
     if (this._diceMeshObj) { this.scene.remove(this._diceMeshObj); this._diceMeshObj = null }
-    if (this._solidMesh) { this.scene.remove(this._solidMesh); this._solidMesh = null }
-    if (this._edgesMesh) { this.scene.remove(this._edgesMesh); this._edgesMesh = null }
-    if (this._supportMeshObj) { this.scene.remove(this._supportMeshObj); this._supportMeshObj.geometry?.dispose(); this._supportMeshObj.material?.dispose(); this._supportMeshObj = null }
     this._updateHighlightOverlay(-1)
 
     this._faces = faces
     this._classificationFaces = classificationFaces ?? faces
+    this._allFaces = allFaces ?? faces
     this._highlightedFace = -1
 
     if (!faces?.length) return
 
-    // Single textured mesh — opaque face canvases show die body colour + labels.
-    // Replaced by JSCAD-derived solid geometry once the CSG rebuild completes.
+    // Never drawn: this plain mesh is only for measuring the die and picking faces.
+    // The previous die stays on screen until updateSolidMesh has the engraved one.
     const hexColor = '#' + this._dieColor.toString(16).padStart(6, '0')
     const { mesh, setFaceHighlight: _setHL, setFaceTexture, setBumpTexture } = createDiceMesh(faces, hexColor)
     this._diceMeshObj = mesh
     this._setFaceHighlight = _setHL
     this._setFaceTexture = setFaceTexture
     this._setBumpTexture = setBumpTexture
+    mesh.visible = false
     this.scene.add(mesh)
+    this._dieIsNew = true
 
+    this.picker.setDiceMesh(mesh, faces)
+  }
+
+  /** Swap the outline and refit the view, once a new die is ready to be shown */
+  _showNewDie() {
+    this._dieIsNew = false
+    const faces = this._allFaces
+    if (this._edgesMesh) {
+      this.scene.remove(this._edgesMesh)
+      this._edgesMesh.geometry?.dispose()
+      this._edgesMesh.material?.dispose()
+    }
     this._edgesMesh = createEdgesMesh(faces)
     this.scene.add(this._edgesMesh)
 
-    this.picker.setDiceMesh(mesh, faces)
+    // Every die is modelled around the origin, so that is always the pivot.
+    // Keep the current viewing angle, and scale the distance to suit the new size.
+    const previousSize = this._dieSize
+    this._dieSize = this._measureDie()
+    this._dieRadius = Math.max(...faces.flatMap(f => f.vertices.map(v => Math.hypot(...v))))
+    this._setZoomLimits()
+    if (this._case) return // the view suits the case for now, and is reset afterwards
+    if (previousSize) {
+      const scale = this._dieSize / previousSize
+      this.camera.position.multiplyScalar(scale)
+      this._camTargetPos?.multiplyScalar(scale)
+    } else {
+      this.camera.position.set(0, this._dieSize * 0.3, this._dieSize * 1.2)
+    }
+    if (!this._camTargetPos) this.controls.update()
+  }
 
-    // Fit camera
-    const box = new THREE.Box3().setFromObject(mesh)
-    this._dieSize = box.getSize(new THREE.Vector3()).length()
-    this.controls.target.copy(box.getCenter(new THREE.Vector3()))
-    this.camera.up.set(0, 1, 0)
-    this.camera.position.copy(this.controls.target).add(new THREE.Vector3(0, this._dieSize * 0.3, this._dieSize * 1.2))
-    this.controls.update()
+  /** Show a tray with dice in it instead of the die, or null to go back:
+   *  { tray, lid, placeLid, dice: [{ solid, place, classificationDescriptors }] }. The lid may be null, and stays where it is printed without placeLid. */
+  showCase(what) {
+    const before = this._case
+    if (!what && !before) return
+    if (before) {
+      this.scene.remove(before)
+      before.traverse(o => { o.geometry?.dispose(); [o.material].flat().forEach(m => m?.dispose()) })
+      this._case = null
+    }
+    if (what) {
+      const group = new THREE.Group()
+      const put = (object, place) => {
+        const at = new THREE.Vector3(...place([0, 0, 0]))
+        const [x, y, z] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(p => new THREE.Vector3(...place(p)).sub(at))
+        object.applyMatrix4(new THREE.Matrix4().makeBasis(x, y, z).setPosition(at))
+        group.add(object)
+      }
+      for (const [solid, place] of [[what.tray, p => p], [what.lid, what.placeLid ?? (p => p)], [what.ring, what.placeRing ?? (p => p)]]) {
+        if (!solid) continue
+        const shape = buildSimpleThreeGeometry(solid)
+        put(new THREE.Mesh(shape, new THREE.MeshStandardMaterial({
+          color: solid === what.ring ? 0xdfe4ee : 0x8d95a5, roughness: 0.85, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+        })), place)
+        put(new THREE.LineSegments(outlineOf(solid, 35), new THREE.LineBasicMaterial({ color: 0x23272f })), place)
+      }
+      for (const { solid, place, classificationDescriptors } of what.dice) {
+        const mesh = new THREE.Mesh(jscadToThreeGeometry(solid, classificationDescriptors), [
+          new THREE.MeshStandardMaterial({ color: this._dieColor, roughness: 0.4, metalness: 0.35, side: THREE.DoubleSide }),
+          new THREE.MeshStandardMaterial({ color: this._engraveColor, roughness: 0.7, metalness: 0, side: THREE.DoubleSide }),
+        ])
+        put(mesh, place)
+      }
+      const bounds = new THREE.Box3().setFromObject(group)
+      group.userData.size = bounds.getSize(new THREE.Vector3()).length()
+      bounds.getCenter(group.position).negate() // the view turns about its middle
+      this._case = group
+      this.scene.add(group)
+    }
+    this._applyCase()
+    this._setZoomLimits()
+    if (!before || !what) this.resetView() // but keep the angle while its settings change
+  }
+
+  /** The die, its outline and its supports are out of sight while a case is shown */
+  _applyCase() {
+    for (const o of [this._solidMesh, this._edgesMesh, this._supports, this._faceOverlay]) if (o) o.visible = !this._case
+    this._layPlate()
+  }
+
+  _measureDie() {
+    const points = this._allFaces.flatMap(f => f.vertices.map(v => new THREE.Vector3(...v)))
+    return new THREE.Box3().setFromPoints(points).getSize(new THREE.Vector3()).length()
+  }
+
+  _setZoomLimits() {
+    this.controls.minDistance = this._case ? 40 : this._dieRadius * 1.2  // never inside the die
+    this.controls.maxDistance = this._banana || this._case ? 600 : 200
   }
 
   focusFace(face) {
     if (!face) return
     const dist = this.camera.position.distanceTo(this.controls.target)
-    this.controls.target.set(0, 0, 0)
     this._camTargetPos = new THREE.Vector3(...face.normal).multiplyScalar(dist)
     this._camTargetUp  = new THREE.Vector3(...face.vBasis)
+    this._onFace = true
   }
 
-  updateSolidMesh(jscadGeom, supportGeom = null) {
+  /**
+   * Go back to looking at the whole die, upright, from the same side and distance.
+   * Flying to a face tilts the camera to suit it, and dragging turns about that tilt.
+   */
+  releaseFace() {
+    if (!this._onFace) return
+    this._onFace = false
+    const from = this.camera.position.clone().sub(this.controls.target)
+    const distance = from.length()
+    from.y = 0
+    // Straight above or below, there is no side to keep
+    if (from.length() < distance * 0.05) from.set(0, 0, 1)
+    from.normalize()
+    from.y = 0.4 / 1.8 // the same height as the usual view
+    this._camTargetPos = from.setLength(distance).add(this.controls.target)
+    this._camTargetUp = new THREE.Vector3(0, 1, 0)
+  }
+
+  /** @param {Array} supports  [{ kind, geom, columns }], see combineForPreview */
+  updateSolidMesh(jscadGeom, supports = []) {
     if (this._solidMesh) {
       this.scene.remove(this._solidMesh)
       this._solidMesh.geometry?.dispose()
@@ -301,35 +544,72 @@ export class ThreeScene {
       new THREE.MeshStandardMaterial({ color: this._engraveColor, roughness: 0.7, metalness: 0.0,  side: THREE.DoubleSide }),
     ]
     this._solidMesh = new THREE.Mesh(geo, materials)
+    this._applyFade()
     this.scene.add(this._solidMesh)
 
-    // Hide the textured mesh once the JSCAD solid is ready
-    if (this._diceMeshObj) {
-      this._diceMeshObj.visible = false
-    }
+    if (this._dieIsNew) this._showNewDie()
 
-    // Support mesh — separate object rendered in semi-transparent grey
-    if (this._supportMeshObj) {
-      this.scene.remove(this._supportMeshObj)
-      this._supportMeshObj.geometry?.dispose()
-      this._supportMeshObj.material?.dispose()
-      this._supportMeshObj = null
+    this._showSupports(supports)
+    this._applyCase()
+  }
+
+  /** Supports are solid, in a colour for each kind, with their edges drawn so that they stand apart */
+  _showSupports(supports) {
+    if (this._supports) {
+      this.scene.remove(this._supports)
+      this._supports.traverse(o => { o.geometry?.dispose(); o.material?.dispose() })
     }
-    if (supportGeom) {
-      const supportGeo = buildSimpleThreeGeometry(supportGeom)
-      supportGeo.computeVertexNormals()
-      const supportMat = new THREE.MeshStandardMaterial({
-        color: 0x888888,
-        transparent: true,
-        opacity: 0.75,
-        depthWrite: false,
-        roughness: 0.6,
-        metalness: 0.1,
-        side: THREE.DoubleSide,
-      })
-      this._supportMeshObj = new THREE.Mesh(supportGeo, supportMat)
-      this.scene.add(this._supportMeshObj)
+    this._supports = new THREE.Group()
+    for (const { kind, geom, columns } of supports) {
+      const part = new THREE.Group()
+      part.name = kind
+      part.userData.columns = columns
+      this._supports.add(part)
+      const color = new THREE.Color(SUPPORT_COLORS[kind])
+      const geo = buildSimpleThreeGeometry(geom)
+      part.add(
+        new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+          color, roughness: 0.8, metalness: 0,
+          polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, // keeps the edges in front
+        })),
+        new THREE.LineSegments(new THREE.EdgesGeometry(geo, 35),
+          new THREE.LineBasicMaterial({ color: color.clone().multiplyScalar(0.25) })))
     }
+    this.scene.add(this._supports)
+    this.hideSupports(this._hiddenSupports)
+    this._layPlate()
+  }
+
+  /** Bring the build plate up to whatever prints first: the raft, else the supports, else the die. The banana goes on it too. */
+  _layPlate() {
+    const printed = new THREE.Box3()
+    // Hidden supports count, as they are still exported
+    for (const o of this._case ? [this._case] : [this._solidMesh, ...(this._supports?.children ?? [])]) if (o) printed.expandByObject(o)
+    if (!printed.isEmpty()) this._grid.position.y = printed.min.y - 0.02 // just clear, so the lines don't flicker
+    // Behind the die, so that neither hides the other's ends
+    this._banana?.position.set(0, this._grid.position.y, (printed.isEmpty() ? 0 : printed.min.z) - 35)
+  }
+
+  /** Leave some kinds of support out of the preview, to see past them */
+  hideSupports(kinds) {
+    this._hiddenSupports = kinds
+    this._supports?.children.forEach(part => { part.visible = !kinds.includes(part.name) })
+  }
+
+  /** Make the die see-through, or solid again */
+  setFaded(faded) {
+    this._faded = faded
+    this._applyFade()
+  }
+
+  _applyFade() {
+    this._solidMesh?.material.forEach((m, i) => {
+      m.transparent = this._faded
+      m.opacity = this._faded ? (i ? 0.45 : 0.18) : 1
+      m.depthWrite = !this._faded
+      m.side = this._faded ? THREE.FrontSide : THREE.DoubleSide
+      m.needsUpdate = true
+    })
   }
 
   updateFaceTextures(fi, colorCanvas, bumpCanvas) {
@@ -386,13 +666,17 @@ export class ThreeScene {
   resetView() {
     if (!this._diceMeshObj) return
     // Cancel any in-progress transition
+    this._onFace = false
     this._camTargetPos = null
     this._camTargetUp = null
-    const box = new THREE.Box3().setFromObject(this._diceMeshObj)
-    const size = box.getSize(new THREE.Vector3()).length()
-    this.controls.target.copy(box.getCenter(new THREE.Vector3()))
+    const size = this._measureDie()
+    this._dieSize = size // the distance below already suits this size, so don't scale it again
     this.camera.up.set(0, 1, 0)
-    this.camera.position.copy(this.controls.target).add(new THREE.Vector3(0, size * 0.4, size * 1.8))
+    this._syncControlsUp()
+    if (this._case) {
+      const far = this._case.userData.size * Math.max(1, 1 / this.camera.aspect)
+      this.camera.position.set(0, far * 0.95, far * 0.85) // from above, to see into the pockets
+    } else this.camera.position.set(0, size * 0.4, size * 1.8)
     this.controls.update()
   }
 
@@ -402,75 +686,21 @@ export class ThreeScene {
       this._banana.geometry.dispose()
       this._banana.material.dispose()
       this._banana = null
-      this.controls.maxDistance = 200
+      this._setZoomLimits()
       this.resetView()
       return
     }
 
-    // A real banana is ~180mm long, ~35mm diameter at widest
-    const spine = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0,   0,  0),
-      new THREE.Vector3(35,  14, 0),
-      new THREE.Vector3(90,  26, 0),
-      new THREE.Vector3(145, 20, 0),
-      new THREE.Vector3(180, 4,  0),
-    ])
-
-    const TUBE_SEGS = 60
-    const RAD_SEGS  = 12
-    const MAX_R     = 17
-
-    const geo = new THREE.TubeGeometry(spine, TUBE_SEGS, MAX_R, RAD_SEGS, false)
-    const pos = geo.attributes.position
-
-    // Taper both ends using sin curve; flatten slightly on the belly side
-    for (let i = 0; i <= TUBE_SEGS; i++) {
-      const t    = i / TUBE_SEGS
-      const taper = Math.pow(Math.sin(t * Math.PI), 0.55)
-      const pt   = spine.getPoint(t)
-      for (let j = 0; j <= RAD_SEGS; j++) {
-        const idx = i * (RAD_SEGS + 1) + j
-        const dx  = pos.getX(idx) - pt.x
-        const dy  = pos.getY(idx) - pt.y
-        const dz  = pos.getZ(idx) - pt.z
-        // Flatten belly (negative Y side) slightly
-        const belly = dy < 0 ? 0.75 : 1.0
-        pos.setXYZ(idx, pt.x + dx * taper * belly, pt.y + dy * taper, pt.z + dz * taper)
-      }
-    }
-    pos.needsUpdate = true
-    geo.computeVertexNormals()
-
-    // Yellow skin
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0xFFE135,
-      roughness: 0.55,
-      metalness: 0.05,
-    })
-
-    this._banana = new THREE.Mesh(geo, mat)
-
-    // Stand upright (geometry runs along X → rotate so it runs along Y)
-    this._banana.rotation.z = Math.PI / 2
-
-    // Place bottom tip at grid level, offset to the right of the die
-    const dieRef = this._solidMesh || this._diceMeshObj
-    let xPos = 80
-    if (dieRef) {
-      const dieBox = new THREE.Box3().setFromObject(dieRef)
-      xPos = dieBox.max.x + MAX_R + 20  // die edge + banana radius + 20mm gap
-    }
-    // With rotation.z=PI/2, geometry origin (x=0) sits at mesh.position.
-    // Setting y = grid.position.y places the bottom tip at ground level.
-    this._banana.position.set(xPos, this._grid.position.y, 0)
-
+    this._banana = createBanana()
+    this._layPlate()
     this.scene.add(this._banana)
 
     // Extend zoom range and zoom out to fit both die and banana,
     // keeping the camera target on the die center
-    this.controls.maxDistance = 600
+    this._setZoomLimits()
 
     const box = new THREE.Box3()
+    if (this._case)      box.expandByObject(this._case)
     if (this._solidMesh)   box.expandByObject(this._solidMesh)
     if (this._diceMeshObj) box.expandByObject(this._diceMeshObj)
     if (this._banana)      box.expandByObject(this._banana)
@@ -506,6 +736,8 @@ export class ThreeScene {
 
   dispose() {
     cancelAnimationFrame(this._animId)
+    this._ended.abort()
+    this.controls.dispose()
     this._updateHighlightOverlay(-1)
     this.renderer.dispose()
   }

@@ -1,24 +1,27 @@
 import { useState } from 'react'
 import { useDiceStore } from '../state/useDiceStore.js'
+import { DieDrawing } from './DieTile.jsx'
+import { setTitle } from '../state/setDice.js'
+import { dieName } from '../geometry/dieInfo.js'
 import { exportLibraryEntries } from '../export/exportSTL.js'
 
-export function DiceLibrary({ onSaveDice }) {
+export function DiceLibrary({ onLoaded }) {
   const diceLibrary = useDiceStore(s => s.diceLibrary)
   const loadDiceFromLibrary = useDiceStore(s => s.loadDiceFromLibrary)
   const deleteDiceFromLibrary = useDiceStore(s => s.deleteDiceFromLibrary)
   const renameDiceInLibrary = useDiceStore(s => s.renameDiceInLibrary)
   const loadedFonts = useDiceStore(s => s.loadedFonts)
-  const diceType = useDiceStore(s => s.diceType)
-  const sizeInMM = useDiceStore(s => s.sizeInMM)
 
   const [editingId, setEditingId] = useState(null)
   const [editName, setEditName] = useState('')
   const [selectedIds, setSelectedIds] = useState(new Set())
   const [isExporting, setIsExporting] = useState(false)
 
-  const handleSave = () => {
-    const name = `${diceType.toUpperCase()} · ${sizeInMM}mm`
-    onSaveDice(name)
+  const dieSet = useDiceStore(s => s.dieSet)
+  const open = entry => {
+    if (entry.kind === 'set' && dieSet && !window.confirm(`Open "${entry.name}" in place of your ${setTitle(dieSet.name)}? Changes you haven't saved to My dice will be lost.`)) return
+    loadDiceFromLibrary(entry.id)
+    onLoaded()
   }
 
   const startRename = (entry) => {
@@ -55,29 +58,14 @@ export function DiceLibrary({ onSaveDice }) {
 
   return (
     <div className="dice-library">
-      <div className="library-header">
-        <button className="btn-save-to-library" onClick={handleSave}>
-          + Save Current Die
-        </button>
-        <button
-          className="btn-export-selected"
-          onClick={handleExportSelected}
-          disabled={isExporting || selectedIds.size === 0}
-        >
-          {isExporting ? 'Exporting…' : selectedIds.size > 0 ? `Export (${selectedIds.size})` : 'Export'}
-        </button>
-      </div>
-
       {diceLibrary.length === 0 ? (
-        <p className="library-empty">No saved dice yet. Click above to save the current die.</p>
+        <p className="library-empty">Nothing saved yet. Dice and sets you save in the Export step appear here.</p>
       ) : (
         <div className="library-list">
           {diceLibrary.map(entry => (
             <div
               key={entry.id}
               className={`library-card${selectedIds.has(entry.id) ? ' selected' : ''}`}
-              onClick={() => loadDiceFromLibrary(entry.id)}
-              title="Click to load"
             >
               <label className="library-select" title="Select for export" onClick={e => e.stopPropagation()}>
                 <input
@@ -87,9 +75,11 @@ export function DiceLibrary({ onSaveDice }) {
                 />
               </label>
               <div className="library-thumb">
-                {entry.thumbnail
+                {entry.kind === 'set'
+                  ? <span className="library-lineup">{entry.dice.slice(0, 4).map((d, i) => <DieDrawing key={i} diceType={d.diceType} diceShape={d.diceShape} />)}</span>
+                  : entry.thumbnail
                   ? <img src={entry.thumbnail} alt={entry.name} />
-                  : <span className="library-thumb-placeholder">{entry.diceType.toUpperCase()}</span>
+                  : <DieDrawing diceType={entry.diceType} diceShape={entry.diceShape} />
                 }
               </div>
               <div className="library-info">
@@ -108,14 +98,22 @@ export function DiceLibrary({ onSaveDice }) {
                     {entry.name}
                   </span>
                 )}
-                <span className="library-meta">{entry.diceType.toUpperCase()} · {entry.sizeInMM}mm</span>
+                <span className="library-meta">{entry.kind === 'set'
+                  ? `Set of ${entry.dice.length}: ${entry.dice.map(d => d.diceType.toUpperCase()).join(', ')}`
+                  : `${dieName(entry)}, ${entry.sizeInMM} mm`}</span>
               </div>
               <div className="library-actions">
-                <button className="btn-library-delete" onClick={e => { e.stopPropagation(); deleteDiceFromLibrary(entry.id) }} title="Delete">×</button>
+                <button className="btn btn-small" onClick={() => open(entry)}>Open</button>
+                <button className="btn-library-delete" onClick={() => { if (window.confirm(`Delete "${entry.name}" from My dice?`)) deleteDiceFromLibrary(entry.id) }} aria-label={`Delete ${entry.name}`} title="Delete">×</button>
               </div>
             </div>
           ))}
         </div>
+      )}
+      {diceLibrary.length > 0 && (
+        <button className="btn btn-large" onClick={handleExportSelected} disabled={isExporting || selectedIds.size === 0}>
+          {isExporting ? 'Exporting…' : selectedIds.size ? `Export ${selectedIds.size} without supports` : 'Tick dice or sets to export them together'}
+        </button>
       )}
     </div>
   )

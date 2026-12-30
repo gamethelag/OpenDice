@@ -1,29 +1,38 @@
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useMemo } from 'react'
 import { useDiceStore } from './state/useDiceStore.js'
 import { useDiceFaces } from './hooks/useDiceFaces.js'
 import { useViewport } from './hooks/useViewport.js'
 import { useFaceTextures } from './hooks/useFaceTextures.js'
+import { useCasePreview } from './hooks/useCasePreview.js'
 import { useSolidRebuild } from './hooks/useSolidRebuild.js'
-import { exportDiceSTL } from './export/exportSTL.js'
+import { exportDiceSTL, exportBlankSTL, exportCaseSTL, exportHingeTestSTL, exportRingSTL } from './export/exportSTL.js'
 import { Layout } from './components/Layout.jsx'
 import { Header } from './components/Header.jsx'
 import { ViewportPanel } from './components/ViewportPanel.jsx'
-import { ControlPanel } from './components/ControlPanel.jsx'
-import { FaceEditorPanel } from './components/FaceEditorPanel.jsx'
+import { StepPanel } from './components/StepPanel.jsx'
+import { StartScreen } from './components/StartScreen.jsx'
+import { getSetDice } from './state/setDice.js'
+import { BUNDLED_FONTS } from './fonts/bundledFonts.js'
+import { turnedFaces } from './modeling/buildDie.js'
+import { dieName, fileNameFor } from './geometry/dieInfo.js'
 import * as opentype from 'opentype.js'
 
 export default function App() {
   const sizeInMM = useDiceStore(s => s.sizeInMM)
   const diceType = useDiceStore(s => s.diceType)
+  const diceShape = useDiceStore(s => s.diceShape)
+  const secondSize = useDiceStore(s => s.secondSize)
   const d2Sides  = useDiceStore(s => s.d2Sides)
   const d2Height = useDiceStore(s => s.d2Height)
   const d8Height = useDiceStore(s => s.d8Height)
   const d10Radius = useDiceStore(s => s.d10Radius)
+  const pose = useDiceStore(s => s.pose)
+  const rounding = useDiceStore(s => s.rounding)
   const faces = useDiceStore(s => s.faces)
   const loadedFonts = useDiceStore(s => s.loadedFonts)
   const selectedFaceIndex = useDiceStore(s => s.selectedFaceIndex)
   const setSelectedFace = useDiceStore(s => s.setSelectedFace)
-  const addFont = useDiceStore(s => s.addFont)
+  const setBundledFonts = useDiceStore(s => s.setBundledFonts)
   const dieColor     = useDiceStore(s => s.dieColor)
   const engraveColor = useDiceStore(s => s.engraveColor)
   const supportsEnabled  = useDiceStore(s => s.supportsEnabled)
@@ -31,14 +40,35 @@ export default function App() {
   const pinLocations     = useDiceStore(s => s.pinLocations)
   const pinMode          = useDiceStore(s => s.pinMode)
   const addPin           = useDiceStore(s => s.addPin)
+  const setPinMode       = useDiceStore(s => s.setPinMode)
+  const showStart        = useDiceStore(s => s.showStart)
+  const saveSetToLibrary = useDiceStore(s => s.saveSetToLibrary)
+  const [chosenStep, setStep] = useState('die')
+  const isSet = useDiceStore(s => Boolean(s.dieSet && s.activeMember))
+  const step = chosenStep === 'case' && !isSet ? 'export' : chosenStep
+  const [exportResult, setExportResult] = useState(null)
   const [isExporting, setIsExporting] = useState(false)
+  const [fontsReady, setFontsReady] = useState(false)
 
-  const { faceDescriptors, classificationDescriptors } = useDiceFaces(sizeInMM, diceType, d2Sides, d2Height, d8Height, d10Radius)
+  const die = useMemo(
+    () => ({ diceType, diceShape, sizeInMM, secondSize, d2Sides, d2Height, d8Height, d10Radius, pose, rounding }),
+    [diceType, diceShape, sizeInMM, secondSize, d2Sides, d2Height, d8Height, d10Radius, pose, rounding])
+  const { faceDescriptors, allFaces, classificationDescriptors } = useDiceFaces(die)
 
-  // Click the already-selected face to deselect (camera stays put)
+  const goToStep = useCallback((next) => {
+    setStep(next)
+    setExportResult(null)
+    if (next !== 'supports') setPinMode(false)
+    if (next !== 'faces') setSelectedFace(null)
+  }, [setPinMode, setSelectedFace])
+
+  // Clicking a face opens it for editing; clicking it again deselects it.
+  // While arranging supports it does nothing, so that the view stays put.
   const handleFaceClick = useCallback((fi) => {
+    if (step === 'supports') return false
+    if (step !== 'faces') goToStep('faces')
     setSelectedFace(fi === selectedFaceIndex ? null : fi)
-  }, [setSelectedFace, selectedFaceIndex])
+  }, [setSelectedFace, selectedFaceIndex, step, goToStep])
 
   const saveDiceToLibrary = useDiceStore(s => s.saveDiceToLibrary)
 
@@ -46,15 +76,50 @@ export default function App() {
     addPin({ faceIndex, u, v })
   }, [addPin])
 
-  const { canvasRef, updateSolidMesh, updateFaceTextures, highlightFace, focusFace, resetView, setGridVisible, setAxesVisible, toggleBanana, getThumbnail, setColors } = useViewport({
+  const { canvasRef, updateSolidMesh, updateFaceTextures, highlightFace, focusFace, releaseFace, resetView, setGridVisible, setAxesVisible, toggleBanana, getThumbnail, setColors, setFaded, hideSupports, setPartPicker, setColumnPicker, showCase } = useViewport({
     faceDescriptors,
+    allFaces,
     classificationDescriptors,
     onFaceClick: handleFaceClick,
     onPinPlace: handlePinPlace,
-    pinMode,
+    pinMode: pinMode === 'place',
   })
 
   useEffect(() => { setColors(dieColor, engraveColor) }, [dieColor, engraveColor, setColors])
+
+  const faded = useDiceStore(s => s.fadeDie) && supportsEnabled && step === 'supports'
+  useEffect(() => { setFaded(faded) }, [faded, setFaded])
+
+  const hiddenSupports = useDiceStore(s => s.hiddenSupports)
+  useEffect(() => { hideSupports(step === 'supports' ? hiddenSupports : []) }, [step, hiddenSupports, hideSupports])
+
+  const pickingLowest = useDiceStore(s => s.pickingLowest)
+  const setLowest = useDiceStore(s => s.setLowest)
+  const setPickingLowest = useDiceStore(s => s.setPickingLowest)
+  useEffect(() => { if (step !== 'die') setPickingLowest(false) }, [step, setPickingLowest])
+  useEffect(() => {
+    if (!pickingLowest) return
+    setPartPicker(turnedFaces(die), setLowest)
+    const cancel = e => { if (e.key === 'Escape') setPickingLowest(false) }
+    window.addEventListener('keydown', cancel)
+    return () => { setPartPicker(null); window.removeEventListener('keydown', cancel) }
+  }, [pickingLowest, die, setPartPicker, setLowest, setPickingLowest])
+
+  const removeColumn = useDiceStore(s => s.removeColumn)
+  useEffect(() => {
+    if (!pinMode) return
+    if (pinMode === 'remove') setColumnPicker(removeColumn)
+    const done = e => { if (e.key === 'Escape') setPinMode(false) }
+    window.addEventListener('keydown', done)
+    return () => { setColumnPicker(null); window.removeEventListener('keydown', done) }
+  }, [pinMode, setColumnPicker, removeColumn, setPinMode])
+
+  // Deselecting a face, however it is done, goes back to the whole die
+  useEffect(() => { if (selectedFaceIndex === null) releaseFace() }, [selectedFaceIndex, releaseFace])
+
+  // Show each die the right way up, not from wherever the last one was left
+  const activeMember = useDiceStore(s => s.activeMember)
+  useEffect(() => { resetView() }, [diceType, diceShape, activeMember, resetView])
 
   useEffect(() => {
     highlightFace(selectedFaceIndex ?? -1)
@@ -62,55 +127,95 @@ export default function App() {
 
   useFaceTextures({ faceDescriptors, faces, loadedFonts, updateFaceTextures, dieColor })
 
-  const { isBuilding } = useSolidRebuild({
+  const { isBuilding, hasDie } = useSolidRebuild({
+    die,
     faceDescriptors,
+    allFaces,
     faces,
     loadedFonts,
-    sizeInMM,
-    diceType,
-    d2Sides,
-    d2Height,
-    d8Height,
-    d10Radius,
     updateSolidMesh,
     supportsEnabled,
     supportSettings,
     pinLocations,
+    ready: fontsReady,
   })
+
+  useCasePreview({ active: step === 'case' && fontsReady, showCase, loadedFonts })
 
   // Auto-load all bundled fonts on startup
   useEffect(() => {
-    // Only list fonts whose files in public/fonts/ are genuine TTF/OTF binaries.
-    // Fonts downloaded from Google Fonts via the web API arrive as WOFF2 and must
-    // be replaced with the desktop (TTF) versions from fonts.google.com → Download family.
-    // Currently broken (WOFF2 in repo, need TTF): Cinzel, Oswald, Permanent Marker,
-    //   Roboto Condensed — removed from list until replaced.
-    const BUNDLED_FONTS = [
-      { name: 'Arial',           file: 'arial.ttf' },
-      { name: 'Bebas Neue',      file: 'BebasNeue-Regular.ttf' },
-      { name: 'Medieval Sharp',  file: 'MedievalSharp.ttf' },
-      { name: 'Almendra Regular',file: 'Almendra-Regular.ttf' },
-      { name: 'Almendra Bold',   file: 'Almendra-Bold.ttf' },
-      { name: 'Pirata One',      file: 'PirataOne-Regular.ttf' },
-    ]
-    for (const { name, file } of BUNDLED_FONTS) {
+    // Add them in list order, not in the order they arrive: faces refer to fonts
+    // by position, so the default font would otherwise vary between visits.
+    Promise.all(BUNDLED_FONTS.map(({ name, file, group }) =>
       fetch(`${import.meta.env.BASE_URL}fonts/${file}`)
         .then(r => r.arrayBuffer())
-        .then(buf => {
-          const font = opentype.parse(buf)
-          addFont({ name, data: buf, font })
-        })
-        .catch(e => console.warn(`Font load failed (${name}):`, e))
-    }
+        .then(buf => ({ name, group, data: buf, font: opentype.parse(buf) }))
+        .catch(e => { console.warn(`Font load failed (${name}):`, e); return null })
+    )).then(fonts => {
+      setBundledFonts(fonts.filter(Boolean))
+      setFontsReady(true)
+    })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleExport = async () => {
+  const handleExport = async (filename, asBlank) => {
     if (isBuilding || isExporting) return
     setIsExporting(true)
+    setExportResult(null)
+    // Exporting blocks the page, so let the button update first
+    await new Promise(r => setTimeout(r, 30))
     try {
-      await exportDiceSTL({ faceDescriptors, faces, loadedFonts, sizeInMM, diceType, d2Sides, d2Height, d10Radius, d8Height, supportsEnabled, supportSettings, pinLocations })
+      const what = { die, filename, faces, loadedFonts, supportsEnabled, supportSettings, pinLocations }
+      await (asBlank ? exportBlankSTL({ ...what, extra: useDiceStore.getState().blankExtra }) : exportDiceSTL(what))
+      setExportResult({ message: `Downloaded ${filename}` })
     } catch (e) {
       console.error('Export failed:', e)
+      setExportResult({ error: true, message: `The ${asBlank ? 'blank' : 'die'} could not be exported: ${e.message ?? e}` })
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
+  /** Tell apart two dice in a set that would otherwise share a name */
+  const distinct = names => names.map((name, i) =>
+    names.indexOf(name) === i ? name : `${name}-${names.slice(0, i + 1).filter(n => n === name).length}`)
+
+  const handleExportSet = async (asBlanks) => {
+    if (isExporting) return
+    const dice = getSetDice(useDiceStore.getState())
+    const names = distinct(dice.map(fileNameFor))
+    setIsExporting(true)
+    try {
+      for (const [i, d] of dice.entries()) {
+        setExportResult({ message: `Exporting ${i + 1} of ${dice.length}: ${dieName(d)}` })
+        // Let the page show progress, and the browser start each download
+        await new Promise(r => setTimeout(r, 250))
+        const what = {
+          die: d, filename: `${names[i]}${asBlanks ? '-blank' : ''}.stl`, faces: d.faces, loadedFonts, supportsEnabled, supportSettings, pinLocations: d.pinLocations,
+        }
+        await (asBlanks ? exportBlankSTL({ ...what, extra: useDiceStore.getState().blankExtra }) : exportDiceSTL(what))
+      }
+      setExportResult({ message: `Downloaded ${dice.length} ${asBlanks ? 'blanks' : 'dice'}` })
+    } catch (e) {
+      console.error('Set export failed:', e)
+      setExportResult({ error: true, message: `The set could not be exported: ${e.message ?? e}` })
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
+  const handleExportCase = async (filename, part = 'case') => {
+    if (isExporting) return
+    setIsExporting(true)
+    setExportResult(null)
+    await new Promise(r => setTimeout(r, 30))
+    try {
+      const state = useDiceStore.getState()
+      const exporter = { case: exportCaseSTL, test: exportHingeTestSTL, ring: exportRingSTL }[part]
+      exporter({ dice: getSetDice(state), settings: state.caseSettings, filename })
+      setExportResult({ message: `Downloaded ${filename}` })
+    } catch (e) {
+      console.error('Case export failed:', e)
+      setExportResult({ error: true, message: `The case could not be exported: ${e.message ?? e}` })
     } finally {
       setIsExporting(false)
     }
@@ -118,10 +223,24 @@ export default function App() {
 
   return (
     <Layout
-      header={<Header onExport={handleExport} isBuilding={isBuilding} isExporting={isExporting} />}
-      controls={<ControlPanel onFocusFace={fi => focusFace(faceDescriptors[fi])} onSaveDice={(name) => saveDiceToLibrary(name, getThumbnail())} />}
-      viewport={<ViewportPanel canvasRef={canvasRef} isBuilding={isBuilding} onResetView={resetView} onSetGrid={setGridVisible} onSetAxes={setAxesVisible} onToggleBanana={toggleBanana} />}
-      editor={<FaceEditorPanel />}
+      start={showStart && <StartScreen />}
+      header={<Header />}
+      panel={
+        <StepPanel
+          step={step}
+          onStep={goToStep}
+          onFocusFace={fi => focusFace(faceDescriptors[fi])}
+          exportProps={{
+            die, isBuilding, isExporting, exportResult,
+            onExport: handleExport,
+            onExportSet: handleExportSet,
+            onExportCase: handleExportCase,
+            onSaveSet: saveSetToLibrary,
+            onSave: () => saveDiceToLibrary(`${dieName(die)}, ${sizeInMM} mm`, getThumbnail()),
+          }}
+        />
+      }
+      viewport={<ViewportPanel canvasRef={canvasRef} isBuilding={isBuilding} hasDie={hasDie} onResetView={resetView} onSetGrid={setGridVisible} onSetAxes={setAxesVisible} onToggleBanana={toggleBanana} />}
     />
   )
 }

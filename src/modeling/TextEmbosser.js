@@ -101,7 +101,7 @@ function opentypePathToContours(path) {
 }
 
 /** The outlines of a text entry, centred, with Y upwards */
-function textLoops({ text, size = 8 }, font) {
+export function textLoops({ text, size = 8 }, font) {
   const path = font.getPath(text, 0, 0, size)
   if (!path.commands?.length) return { loops: [] }
   const bbox = path.getBoundingBox()

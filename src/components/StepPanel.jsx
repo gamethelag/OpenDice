@@ -15,12 +15,23 @@ const STEPS = [
 const CASE = { id: 'case', name: 'Case' } // only for sets
 
 export function StepPanel({ step, onStep, onFocusFace, exportProps }) {
+  const openStart = useDiceStore(s => s.openStart)
+  const onlyCase = useDiceStore(s => Boolean(s.dieSet?.owned && s.activeMember))
   const activeMember = useDiceStore(s => s.activeMember)
   const isSet = useDiceStore(s => Boolean(s.dieSet && s.activeMember))
   const steps = isSet ? [...STEPS, CASE] : STEPS
   const index = steps.findIndex(s => s.id === step)
   const next = steps[index + 1]
   const previous = steps[index - 1]
+  // Real dice have nothing to design
+  if (onlyCase) {
+    return (
+      <div className="step-panel">
+        <div className="step-body"><CaseStep {...exportProps} /></div>
+        <div className="step-foot"><button className="btn" onClick={openStart}>Back</button></div>
+      </div>
+    )
+  }
   return (
     <div className="step-panel">
       <nav className={`steps${isSet ? ' with-case' : ''}`} aria-label="Steps">

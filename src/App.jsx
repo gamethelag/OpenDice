@@ -1,17 +1,18 @@
 import { useState, useCallback, useEffect, useMemo } from 'react'
 import { useDiceStore } from './state/useDiceStore.js'
+import { startHistory, listenForUndo } from './state/history.js'
 import { useDiceFaces } from './hooks/useDiceFaces.js'
 import { useViewport } from './hooks/useViewport.js'
 import { useFaceTextures } from './hooks/useFaceTextures.js'
 import { useCasePreview } from './hooks/useCasePreview.js'
 import { useSolidRebuild } from './hooks/useSolidRebuild.js'
-import { exportDiceSTL, exportBlankSTL, exportCaseSTL, exportHingeTestSTL, exportRingSTL } from './export/exportSTL.js'
+import { exportDiceSTL, exportBlankSTL, buildDieToPrint, buildBlankToPrint, exportPlates, exportCaseSTL, exportHingeTestSTL, exportRingSTL } from './export/exportSTL.js'
 import { Layout } from './components/Layout.jsx'
 import { Header } from './components/Header.jsx'
 import { ViewportPanel } from './components/ViewportPanel.jsx'
 import { StepPanel } from './components/StepPanel.jsx'
 import { StartScreen } from './components/StartScreen.jsx'
-import { getSetDice } from './state/setDice.js'
+import { getSetDice, markFor } from './state/setDice.js'
 import { BUNDLED_FONTS } from './fonts/bundledFonts.js'
 import { turnedFaces } from './modeling/buildDie.js'
 import { dieName, fileNameFor } from './geometry/dieInfo.js'
@@ -45,7 +46,8 @@ export default function App() {
   const saveSetToLibrary = useDiceStore(s => s.saveSetToLibrary)
   const [chosenStep, setStep] = useState('die')
   const isSet = useDiceStore(s => Boolean(s.dieSet && s.activeMember))
-  const step = chosenStep === 'case' && !isSet ? 'export' : chosenStep
+  const onlyCase = useDiceStore(s => Boolean(s.dieSet?.owned && s.activeMember)) // for real dice
+  const step = onlyCase ? 'case' : chosenStep === 'case' && !isSet ? 'export' : chosenStep
   const [exportResult, setExportResult] = useState(null)
   const [isExporting, setIsExporting] = useState(false)
   const [fontsReady, setFontsReady] = useState(false)
@@ -63,12 +65,12 @@ export default function App() {
   }, [setPinMode, setSelectedFace])
 
   // Clicking a face opens it for editing; clicking it again deselects it.
-  // While arranging supports it does nothing, so that the view stays put.
+  // While arranging supports it does nothing, so that the view stays put. Real dice can't be edited.
   const handleFaceClick = useCallback((fi) => {
-    if (step === 'supports') return false
+    if (step === 'supports' || onlyCase) return false
     if (step !== 'faces') goToStep('faces')
     setSelectedFace(fi === selectedFaceIndex ? null : fi)
-  }, [setSelectedFace, selectedFaceIndex, step, goToStep])
+  }, [setSelectedFace, selectedFaceIndex, step, goToStep, onlyCase])
 
   const saveDiceToLibrary = useDiceStore(s => s.saveDiceToLibrary)
 
@@ -142,6 +144,11 @@ export default function App() {
 
   useCasePreview({ active: step === 'case' && fontsReady, showCase, loadedFonts })
 
+  useEffect(() => {
+    const stops = [startHistory(useDiceStore), listenForUndo()]
+    return () => stops.forEach(stop => stop())
+  }, [])
+
   // Auto-load all bundled fonts on startup
   useEffect(() => {
     // Add them in list order, not in the order they arrive: faces refer to fonts
@@ -179,20 +186,28 @@ export default function App() {
   const distinct = names => names.map((name, i) =>
     names.indexOf(name) === i ? name : `${name}-${names.slice(0, i + 1).filter(n => n === name).length}`)
 
-  const handleExportSet = async (asBlanks) => {
+  const handleExportSet = async (asBlanks, name) => {
     if (isExporting) return
     const dice = getSetDice(useDiceStore.getState())
     const names = distinct(dice.map(fileNameFor))
+    const { printer, blankExtra } = useDiceStore.getState()
+    const solids = []
     setIsExporting(true)
     try {
       for (const [i, d] of dice.entries()) {
-        setExportResult({ message: `Exporting ${i + 1} of ${dice.length}: ${dieName(d)}` })
+        setExportResult({ message: `${printer.onePlate ? 'Building' : 'Exporting'} ${i + 1} of ${dice.length}: ${dieName(d)}` })
         // Let the page show progress, and the browser start each download
         await new Promise(r => setTimeout(r, 250))
         const what = {
           die: d, filename: `${names[i]}${asBlanks ? '-blank' : ''}.stl`, faces: d.faces, loadedFonts, supportsEnabled, supportSettings, pinLocations: d.pinLocations,
         }
-        await (asBlanks ? exportBlankSTL({ ...what, extra: useDiceStore.getState().blankExtra }) : exportDiceSTL(what))
+        if (printer.onePlate) solids.push(asBlanks ? buildBlankToPrint({ ...what, extra: blankExtra }) : buildDieToPrint(what))
+        else await (asBlanks ? exportBlankSTL({ ...what, extra: blankExtra }) : exportDiceSTL(what))
+      }
+      if (printer.onePlate) {
+        const files = await exportPlates(solids, printer, asBlanks ? `${name}, blanks` : name)
+        setExportResult({ message: `Downloaded ${files.join(' and ')}` })
+        return
       }
       setExportResult({ message: `Downloaded ${dice.length} ${asBlanks ? 'blanks' : 'dice'}` })
     } catch (e) {
@@ -211,7 +226,8 @@ export default function App() {
     try {
       const state = useDiceStore.getState()
       const exporter = { case: exportCaseSTL, test: exportHingeTestSTL, ring: exportRingSTL }[part]
-      exporter({ dice: getSetDice(state), settings: state.caseSettings, filename })
+      const dice = getSetDice(state)
+      exporter({ dice, settings: state.caseSettings, fonts: state.loadedFonts, mark: markFor(state, dice), filename })
       setExportResult({ message: `Downloaded ${filename}` })
     } catch (e) {
       console.error('Case export failed:', e)

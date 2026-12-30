@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useDiceStore } from '../state/useDiceStore.js'
-import { getSetDice } from '../state/setDice.js'
+import { getSetDice, markFor } from '../state/setDice.js'
 import { buildDieSolid, describeDie } from '../modeling/buildDie.js'
 import { buildEngravings, applyEngravings } from '../modeling/engraving.js'
 import { planCase, buildCase } from '../modeling/diceCase.js'
@@ -28,15 +28,16 @@ export function useCasePreview({ active, showCase, loadedFonts }) {
       if (stopped) return
       const dice = getSetDice(useDiceStore.getState())
       if (!dice) return
-      const design = JSON.stringify([dice, settings])
+      const mark = markFor(useDiceStore.getState(), dice)
+      const design = JSON.stringify([dice, settings, mark?.name && [mark.name.text, mark.name.font?.name]])
       if (built.current.design !== design) {
         const plan = planCase(dice, settings)
-        built.current = { design, plan, parts: buildCase(plan) }
+        built.current = { design, plan, parts: buildCase(plan, loadedFonts, mark) }
       }
       const { plan, parts: caseParts } = built.current
       const placeLid = plan.lid && closed ? closeLid(plan.lid, Math.PI) : null
       // The ridge is in place on the closed case, and beside the open one if that is how it prints
-      const ridge = placeLid && plan.lid.stackable ? { ring: buildRing(plan.size), placeRing: ringOnLid(plan.size) } : {}
+      const ridge = placeLid && plan.lid.stackable ? { ring: buildRing(plan.size, plan.ridgeSqueeze), placeRing: ringOnLid(plan.size) } : {}
       const parts = dice.map((d, i) => {
         const die = { ...d, pose: null } // how it stands to print makes no difference here
         const { faceDescriptors, classificationDescriptors } = describeDie(die)

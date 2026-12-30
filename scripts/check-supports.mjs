@@ -1,5 +1,5 @@
 // Checks every die shape, its borders and its print supports. Run with: npm run check:supports
-// To check only some: npm run check:supports -- d10,d20/pyramid (or fonts, or cases)
+// To check only some: npm run check:supports -- d10,d20/pyramid (or fonts, or cases, or basics, or part=1/6)
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { spawn } from 'node:child_process'
@@ -55,6 +55,33 @@ async function checkFonts(out, files) {
   }
 }
 
+/** Everything that isn't about one shape, font or case */
+const BASICS = [
+  ['editing all faces', (m, font) => m.checkAllFaces(font)],
+  ['building a set', m => m.checkSetBuilding()],
+  ['saving sets', (m, font) => m.checkSavedSets(font)],
+  ['undo and redo', (m, font) => m.checkUndo(font)],
+  ['backing up', (m, font) => m.checkBackup(font)],
+  ['removing columns', (m, font) => m.checkRemovingColumns(font)],
+  ['exported file', m => m.checkExportedFile()],
+  ['build plates', m => m.checkPlates()],
+  ['print warnings', (m, font) => m.checkPrintWarnings(font)],
+  ['resin use', (m, font) => m.checkResinUse(font)],
+  ['artwork', m => m.checkArtwork()],
+  ['name and logo on the lid', (m, font) => m.checkLidMarks(font)],
+  ['blanks', m => m.checkInnerBlanks()],
+  ['master sizes', m => m.checkMasterSizes()],
+  ['hinge test piece', m => m.checkHingeTests()],
+  ['case for your own dice', m => m.checkOwnDice()],
+]
+async function checkBasic(out, index) {
+  const { m, font } = await load(out)
+  const [name, check] = BASICS[index]
+  const problems = [...new Set(check(m, font))].slice(0, 12)
+  if (problems.length) process.exitCode = 1
+  console.log(problems.length ? `FAIL ${name}: ${problems.join('; ')}` : `ok   ${name}`)
+}
+
 /** One die shape, in a process of its own */
 async function checkShape(out, type, id) {
   const { m, font } = await load(out)
@@ -73,15 +100,19 @@ async function checkShape(out, type, id) {
 
 /** The tray for one group of dice */
 async function checkCase(out, index) {
-  const { m } = await load(out)
+  const { m, font } = await load(out)
   const group = m.caseGroups()[index]
-  const { problems, summary } = m.checkCase(group)
+  const { problems, summary } = m.checkCase(group, { ...font, name: 'Arimo' })
   console.log(`${problems.length ? 'FAIL' : 'ok  '} ${group.lid ? 'case with a lid' : 'case'}, ${group.name}: ${summary}`)
   for (const p of problems.slice(0, 8)) console.log(`       ${p}`)
   process.exitCode = problems.length ? 1 : 0
 }
 
-async function checkAll(only) {
+async function checkAll(asked) {
+  // 'part=2/6' for the second of six equal parts of everything, to share between machines
+  const [part, parts] = asked?.startsWith('part=') ? asked.slice('part='.length).split('/').map(Number) : [1, 1]
+  if (!(part >= 1 && part <= parts)) throw new Error(`there is no ${asked}`)
+  const only = asked?.startsWith('part=') ? undefined : asked
   const { build } = await import('vite')
   const out = mkdtempSync(join(root, 'node_modules', '.check-supports-'))
   let failures = 0
@@ -91,35 +122,11 @@ async function checkAll(only) {
       ssr: { noExternal: true },
       build: { ssr: join(root, 'scripts/supports-entry.js'), outDir: out, minify: false },
     })
-    const { m, font } = await load(out)
-    const problems = m.checkAllFaces(font)
-    if (problems.length) failures++
-    console.log(problems.length ? `FAIL editing all faces: ${problems.join('; ')}` : 'ok   editing all faces')
-
-    const setProblems = m.checkSetBuilding()
-    if (setProblems.length) failures++
-    console.log(setProblems.length ? `FAIL building a set: ${setProblems.join('; ')}` : 'ok   building a set')
-    const saveProblems = m.checkSavedSets(font)
-    if (saveProblems.length) failures++
-    console.log(saveProblems.length ? `FAIL saving sets: ${saveProblems.join('; ')}` : 'ok   saving sets')
-    const removeProblems = m.checkRemovingColumns(font)
-    if (removeProblems.length) failures++
-    console.log(removeProblems.length ? `FAIL removing columns: ${removeProblems.join('; ')}` : 'ok   removing columns')
-    const fileProblems = m.checkExportedFile()
-    if (fileProblems.length) failures++
-    console.log(fileProblems.length ? `FAIL exported file: ${fileProblems.join('; ')}` : 'ok   exported file')
-    const blankProblems = m.checkInnerBlanks()
-    if (blankProblems.length) failures++
-    console.log(blankProblems.length ? `FAIL blanks: ${blankProblems.join('; ')}` : 'ok   blanks')
-    const sizeProblems = m.checkMasterSizes()
-    if (sizeProblems.length) failures++
-    console.log(sizeProblems.length ? `FAIL master sizes: ${sizeProblems.join('; ')}` : 'ok   master sizes')
-    const hingeProblems = m.checkHingeTests()
-    if (hingeProblems.length) failures++
-    console.log(hingeProblems.length ? `FAIL hinge test piece: ${hingeProblems.join('; ')}` : 'ok   hinge test piece')
-    const jobs = Object.entries(m.DIE_SHAPES).flatMap(([type, shapes]) => shapes.map((s, i) => [type, i ? s.id : '', s.id]))
+    const { m } = await load(out)
+    let jobs = Object.entries(m.DIE_SHAPES).flatMap(([type, shapes]) => shapes.map((s, i) => [type, i ? s.id : '', s.id]))
       .filter(([type, , name]) => !only || only.split(',').some(o => o === type || o === `${type}/${name}`))
       .sort((a, b) => (+b[0].slice(1) || 10) - (+a[0].slice(1) || 10)) // slowest first
+    if (!only || only === 'basics') BASICS.forEach((_, i) => jobs.push(['--basic', String(i)]))
     if (!only || only === 'fonts') {
       const files = m.BUNDLED_FONTS.map(f => f.file)
       for (let i = 0; i < files.length; i += 2) jobs.push(['--fonts', files.slice(i, i + 2).join()])
@@ -127,6 +134,8 @@ async function checkAll(only) {
     // 'cases' for all of them, or some by name: 'cases:Standard,Crystal'
     const named = only?.startsWith('cases:') ? only.slice('cases:'.length).split(',') : null
     if (!only || only === 'cases' || named) m.caseGroups().forEach((g, i) => { if (!named || named.includes(g.name)) jobs.push(['--case', String(i)]) })
+    jobs = jobs.filter((_, i) => i % parts === part - 1)
+    if (!jobs.length) throw new Error(`nothing matches "${asked}"`)
     const next = async () => {
       for (let job; (job = jobs.shift());) {
         await new Promise(done => {
@@ -147,6 +156,7 @@ async function checkAll(only) {
 }
 
 if (process.argv[2] === '--fonts') await checkFonts(...process.argv.slice(3))
+else if (process.argv[2] === '--basic') await checkBasic(...process.argv.slice(3))
 else if (process.argv[2] === '--case') await checkCase(...process.argv.slice(3))
 else if (process.argv[2] === '--shape') await checkShape(...process.argv.slice(3))
 else await checkAll(process.argv[2])

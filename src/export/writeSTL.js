@@ -141,8 +141,16 @@ export function toMesh(solid) {
  * A solid as a binary STL file. Up is Y in the app but Z for slicers, so it is stood up to match.
  * @param {number} zStretch  how much too tall the printer makes things (%), taken back off the height
  */
-export function writeSTL(solid, zStretch = 0) {
-  const { points: inApp, triangles } = toMesh(solid)
+export const writeSTL = (solid, zStretch = 0) => writeMeshes([toMesh(solid)], zStretch)
+
+/** The same for several meshes that are apart from each other, as from toMesh */
+export function writeMeshes(meshes, zStretch = 0) {
+  const inApp = [], triangles = []
+  for (const mesh of meshes) {
+    const from = inApp.length
+    for (const p of mesh.points) inApp.push(p)
+    for (const ids of mesh.triangles) triangles.push(ids.map(id => id + from))
+  }
   const height = 1 / (1 + zStretch / 100)
   const points = inApp.map(([x, y, z]) => [x, -z, y * height])
   const view = new DataView(new ArrayBuffer(84 + triangles.length * 50))

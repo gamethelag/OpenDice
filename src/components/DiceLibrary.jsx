@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { useDiceStore } from '../state/useDiceStore.js'
 import { DieDrawing } from './DieTile.jsx'
-import { setTitle } from '../state/setDice.js'
+import { setLabel } from '../state/setDice.js'
 import { dieName } from '../geometry/dieInfo.js'
+import { BackupButtons } from './BackupButtons.jsx'
 import { exportLibraryEntries } from '../export/exportSTL.js'
 
 export function DiceLibrary({ onLoaded }) {
@@ -19,7 +20,7 @@ export function DiceLibrary({ onLoaded }) {
 
   const dieSet = useDiceStore(s => s.dieSet)
   const open = entry => {
-    if (entry.kind === 'set' && dieSet && !window.confirm(`Open "${entry.name}" in place of your ${setTitle(dieSet.name)}? Changes you haven't saved to My dice will be lost.`)) return
+    if (entry.kind === 'set' && dieSet && !window.confirm(`Open "${entry.name}" in place of your ${setLabel(dieSet)}? Changes you haven't saved${dieSet.owned ? '' : ' to My dice'} will be lost.`)) return
     loadDiceFromLibrary(entry.id)
     onLoaded()
   }
@@ -115,6 +116,7 @@ export function DiceLibrary({ onLoaded }) {
           {isExporting ? 'Exporting…' : selectedIds.size ? `Export ${selectedIds.size} without supports` : 'Tick dice or sets to export them together'}
         </button>
       )}
+      <BackupButtons />
     </div>
   )
 }

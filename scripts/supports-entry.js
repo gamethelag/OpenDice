@@ -2,7 +2,7 @@ import * as jscad from '@jscad/modeling'
 import * as opentype from 'opentype.js'
 import { BUNDLED_FONTS } from '../src/fonts/bundledFonts.js'
 import { useDiceStore } from '../src/state/useDiceStore.js'
-import { getSetDice, suggestSetName } from '../src/state/setDice.js'
+import { getSetDice, markFor, suggestSetName } from '../src/state/setDice.js'
 import { DIE_SHAPES, getShape, getShapeNumbers } from '../src/geometry/dieShapes.js'
 import { oppositeFaces, facingAway, volumeOf } from '../src/geometry/convexDie.js'
 import { partsOf, poseTurn } from '../src/geometry/diePose.js'
@@ -12,8 +12,17 @@ import { buildEngravings, applyEngravings, applyEngravingsSealed, withDecoration
 import { BORDER_STYLES, borderStrips, isOrnate, insideRadius } from '../src/geometry/faceBorders.js'
 import { writeSTL, toMesh, openEdges } from '../src/export/writeSTL.js'
 import { BED, planCase, planHingeTest, buildCase } from '../src/modeling/diceCase.js'
+import { startHistory, undo, redo, endStep, useHistory } from '../src/state/history.js'
+import { makeBackup } from '../src/state/libraryFile.js'
+import { arrangeOnPlates, layoutPlates } from '../src/export/plate.js'
+import { checkPrint, widthsOf } from '../src/modeling/printCheck.js'
+import { buildPathsShape } from '../src/modeling/SVGEmbosser.js'
+import { resinFor } from '../src/modeling/resinUse.js'
+import { outlineOf } from '../src/viewport/DiceMeshBuilder.js'
+import { GT_LOGO } from '../src/gtLogo.js'
+import { lidMark } from '../src/modeling/caseMarks.js'
 import { closeLid } from '../src/modeling/caseLid.js'
-import { buildRing, ringSize, ringOnLid } from '../src/modeling/caseRing.js'
+import { buildRing, ringSize, ringOnLid, clearOfRing } from '../src/modeling/caseRing.js'
 import { DICE_SETS } from '../src/geometry/diceSets.js'
 import { buildSupportShapes, unionSupports } from '../src/modeling/supports/buildAllSupports.js'
 import { buildUndersideMap, findIslands } from '../src/modeling/supports/undersideMap.js'
@@ -358,15 +367,15 @@ export function caseGroups() {
   return groups.flatMap(g => [g, { ...g, lid: true }])
 }
 
-/** The ring that keeps stacked cases from sliding: loose in its grooves, but not enough to let them shift */
+/** The ring that keeps stacked cases from sliding: a press fit in the lid, and loose in the case above, but not enough to let it shift */
 function checkStacking(plan, { tray, shut }, need) {
   const { intersect } = jscad.booleans
   const { translate, rotateY } = jscad.transforms
   const top = 2 * plan.size[1]
-  const ring = buildRing(plan.size)
+  const ring = buildRing(plan.size, plan.ridgeSqueeze)
   need(!openEdges(toMesh(ring).triangles) && measureVolume(ring) > 0, 'the stacking ring is not a closed solid')
   const [lo, hi] = measureBoundingBox(ring)
-  need(Math.abs(lo[1]) < 1e-6 && ringSize(plan.size).every((v, k) => Math.abs(hi[k] - lo[k] - v) < 0.02), 'the stacking ring is not the size it says')
+  need(Math.abs(lo[1]) < 1e-6 && ringSize(plan.size, plan.ridgeSqueeze).every((v, k) => Math.abs(hi[k] - lo[k] - v) < 0.02), 'the stacking ring is not the size it says')
   const placed = translate(ringOnLid(plan.size)([0, 0, 0]), ring)
   need(Math.abs(measureBoundingBox(placed)[1][1] - top - 1.2) < 0.01, 'the ridge does not stand out of the lid')
   if (plan.ring) {
@@ -378,7 +387,12 @@ function checkStacking(plan, { tray, shut }, need) {
     need([0, 1].every(i => [0, 2].some(k => boxes[2][0][k] - boxes[i][1][k] > 4.9)), 'the ridge is printed too close to the case')
   }
   const touch = (a, b) => measureVolume(intersect(a, b))
-  need(touch(placed, shut) < 0.01, 'the ring does not fit in the lid')
+  // Only its ribs touch the lid, on every side that has room for them
+  need(touch(translate(ringOnLid(plan.size)([0, 0, 0]), buildRing(plan.size, 0)), shut) < 0.01, 'more than the ribs of the ring touches the lid')
+  const squeezed = intersect(placed, shut)
+  need(measureVolume(squeezed) > 0.5 && measureVolume(squeezed) < 0.02 * (plan.size[0] + plan.size[2]) * 2, `the lid squeezes ${measureVolume(squeezed).toFixed(2)} mm³ of the ring`)
+  const [tight, wide] = measureBoundingBox(squeezed)
+  need([0, 2].every(k => plan.size[2 - k] < 25 || wide[k] - tight[k] > plan.size[k] - 9), 'the ring is only held on some sides')
   for (const [name, upper] of [['another', tray], ['one turned round', rotateY(Math.PI, tray)]]) {
     const at = (...by) => translate([by[0], top + by[1], by[2]], upper)
     need(touch(at(0, 0.005, 0), placed) < 0.01, `the ring does not fit under ${name}`)
@@ -394,12 +408,13 @@ function checkStacking(plan, { tray, shut }, need) {
 }
 
 /** A lid that prints without supports, swings freely, shuts over the dice and stays shut until pulled */
-function checkLid(plan, { tray, lid }, solids, need) {
+function checkLid(plan, { tray, lid, plain = lid }, solids, need) {
   const { intersect } = jscad.booleans
   const { lid: { gap, axis }, size: [width, height, depth] } = plan
   need(!openEdges(toMesh(lid).triangles), 'the lid has open edges')
   need(measureVolume(lid) > 0, 'the lid is inside out')
-  const placed = place => geom3.create(geom3.toPolygons(lid).map(p => poly3.create(poly3.toPoints(p).map(place))))
+  // Tested without its name, 0.6 mm deep on the outside: overlaps with that many tiny edges can come out wrong
+  const placed = place => geom3.create(geom3.toPolygons(plain).map(p => poly3.create(poly3.toPoints(p).map(place))))
   const at = (degrees, by = [0, 0, 0]) => placed(p => closeLid(plan.lid, degrees * Math.PI / 180)(p).map((v, k) => v + by[k]))
   const touch = (a, b) => measureVolume(intersect(a, b))
 
@@ -409,7 +424,8 @@ function checkLid(plan, { tray, lid }, solids, need) {
   need(print.every((v, k) => Math.abs(v - plan.print[k]) < 0.02), `takes ${print.map(v => v.toFixed(1))}, not the ${plan.print.map(v => v.toFixed(1))} it says`)
   for (const [name, solid] of [['tray', tray], ['lid', lid]]) {
     const steep = geom3.toPolygons(solid).filter(p => poly3.plane(p)[1] < -0.73 && poly3.toPoints(p).some(v => v[1] > 0.05)
-      && !(plan.lid.stackable && poly3.toPoints(p).every(v => Math.abs(v[1] - 1.5) < 0.01))) // the groove, 2.6 mm across
+      && !(plan.lid.stackable && poly3.toPoints(p).every(v => Math.abs(v[1] - 1.5) < 0.01)) // the groove, 2.6 mm across
+      && !poly3.toPoints(p).every(v => Math.abs(v[1] - 0.6) < 0.01)) // the name on the lid
     const area = steep.reduce((sum, p) => sum + poly3.measureArea(p), 0)
     need(area < 0.5, `${area.toFixed(1)} mm² of the ${name} would need supports`)
   }
@@ -425,12 +441,18 @@ function checkLid(plan, { tray, lid }, solids, need) {
   for (const degrees of [15, 45, 75, 90, 105, 135, 160, 170, 174, 176, 177, 178, 179, 180]) {
     const turned = at(degrees)
     // (measured apart: where the hook does catch, its overlap can come with stray slivers from elsewhere)
-    const catching = degrees > 174 && degrees < 180
+    const catching = degrees > 170 && degrees < 180
     const clash = touch(turned, catching ? behindFront : tray)
     need(clash < 0.01, `the lid hits the tray at ${degrees}° (${clash.toFixed(3)} mm³)`)
     solids.forEach((s, i) => need(touch(turned, s) < 0.01, `the lid hits die ${i + 1} at ${degrees}°`))
   }
   // How far it can lift at the front before the hook catches
+  // Twisted as far as its hinge lets it, the clip still meets its ridge squarely
+  const twisted = way => {
+    const [c, s] = [Math.cos(way * 2.5 * Math.PI / 180), Math.sin(way * 2.5 * Math.PI / 180)]
+    return placed(p => { const [x, y, z] = closeLid(plan.lid, Math.PI)(p); return [x * c + (z - axis.z) * s, y, axis.z + (z - axis.z) * c - x * s] })
+  }
+  need([-1, 1].every(way => touch(twisted(way), behindFront) > 0.01), 'the hinge lets the lid twist')
   const slack = [0.1, 0.2, 0.4, 0.6, 0.8, 1, 1.5].find(mm => touch(at(180 - mm / depth * 180 / Math.PI), tray) > 0.01)
   need(slack, 'the clip does not catch')
   const shut = at(180)
@@ -469,22 +491,32 @@ export function checkHingeTests() {
 }
 
 /** Trays for sets: sealed, with dice that lie flat, highest number up, and lift out without touching */
-export function checkCase({ name, dice: list, lid: withLid = false }) {
+export function checkCase({ name, dice: list, lid: withLid = false }, font) {
   const problems = [], sizes = []
   const get = useDiceStore.getState
   {
     useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null })
     get().createSet({ name, dice: list })
     const dice = getSetDice(get())
-    for (const settings of [{ clearance: 0.4, depth: 50 }, { clearance: 0.1, depth: 70 }, { clearance: 0.4, depth: 50, lid: true, hingeGap: 0.4, stackable: true }, { clearance: 0.4, depth: 25, lid: true, hingeGap: 0.3 }].filter(s => Boolean(s.lid) === withLid)) {
+    for (const settings of [{ clearance: 0.4, depth: 50, labels: true }, { clearance: 0.1, depth: 70 },
+      { clearance: 0.4, depth: 50, lid: true, hingeGap: 0.3, stackable: true, ridgeSqueeze: 0.15, labels: true }, { clearance: 0.4, depth: 25, lid: true, hingeGap: 0.4 }].filter(s => Boolean(s.lid) === withLid)) {
       const plan = planCase(dice, settings)
       if (Math.max(plan.print[0], plan.print[2]) > BED) problems.push(`${name}: needs ${plan.print.map(v => v.toFixed(0)).join(' x ')} mm to print, more than the bed`)
-      const parts = buildCase(plan), tray = parts.tray
+      const parts = buildCase(plan, [font], settings.stackable ? { name: { text: name, font, size: 70 }, logo: null } : null), tray = parts.tray
       sizes.push(plan.size.map(x => x.toFixed(0)).join(' x '))
       const label = `${name} case at ${settings.depth}%${settings.lid ? ' with a lid' : ''}`
       const need = (ok, message) => { if (!ok) problems.push(`${label}: ${message}`) }
       need(!openEdges(toMesh(tray).triangles), 'has open edges')
       need(measureVolume(tray) > 0, 'is inside out')
+      need(!parts.unlabelled.length, `no room to label ${parts.unlabelled}`)
+      if (settings.labels) {
+        const removed = measureVolume(buildCase({ ...plan, labels: false }).tray) - measureVolume(tray)
+        need(removed > 1.2 * dice.length && removed < 14 * dice.length, `its labels take out ${removed.toFixed(1)} mm³`)
+      }
+      if (settings.stackable) {
+        const removed = measureVolume(buildCase(plan).lid) - measureVolume(parts.lid)
+        need(removed > 5, 'the name is not on the lid')
+      }
       const [lo, hi] = measureBoundingBox(tray)
       if (!settings.lid) need(lo.every((x, k) => Math.abs(x - [-plan.size[0] / 2, 0, -plan.size[2] / 2][k]) < 0.01) && Math.abs(hi[1] - plan.size[1]) < 0.01, 'is not the size it says')
       const boxes = [], solids = []
@@ -510,7 +542,7 @@ export function checkCase({ name, dice: list, lid: withLid = false }) {
         boxes.forEach(([c, e]) => need(a[0] > e[0] || b[0] < c[0] || a[2] > e[2] || b[2] < c[2], `${what} touches another die`))
         boxes.push([a, b])
       })
-      if (settings.lid) checkLid(plan, parts, solids, need)
+      if (settings.lid) checkLid(plan, { ...parts, plain: buildCase(plan).lid }, solids, need)
     }
   }
   return { problems, summary: sizes.join(' and ') + ' mm' }
@@ -917,4 +949,285 @@ export function checkDie(type, shapeId, font, { raft: withRaft, tipShape, border
     problems,
     summary: `${fins} fins${teeth}, ${supports.length - fins} columns (${beside} against a fin), ${centres.length} loose centres held, ${gaps} open edges, deepest ${deepest.toFixed(2)} mm, plan ${Math.round(t1 - t0)} ms, merge ${Math.round(t2 - t1)} ms`,
   }
+}
+
+/** Undo goes back one change at a time, to the die it was made on, and redo brings each one back */
+export function checkUndo(font) {
+  const problems = []
+  const need = (ok, message) => { if (!ok) problems.push(message) }
+  const get = useDiceStore.getState
+  const design = () => JSON.stringify(getSetDice(get()) ?? get().faces)
+  useDiceStore.setState({ designs: {}, activeMember: null, dieSet: null, diceLibrary: [], loadedFonts: [{ ...font, name: 'A' }, { ...font, name: 'B' }] })
+  get().createSet({ name: 'Test', dice: [['d6', null], ['d8', null]] })
+  const stop = startHistory(useDiceStore)
+  const steps = [
+    () => get().setSize(21),
+    () => get().styleAllFaces({ depth: 0.6 }, { wholeSet: true }),
+    () => get().openSetMember(get().dieSet.members[1].id),
+    () => get().updateTextEntry(1, get().faces[1].texts[0].id, { text: 'X' }),
+    () => get().openSetMember(get().dieSet.members[0].id),
+    () => get().setDiceShape('crystal'),
+    () => get().removeFromSet(get().dieSet.members[1].id),
+    () => get().addDieToSet('d20'),
+    () => get().updateSupportSetting('fins', 'offset', 2),
+  ]
+  const looks = [2, 4] // only looking at another die
+  const seen = [design()]
+  steps.forEach((step, i) => { endStep(); step(); if (!looks.includes(i)) seen.push(design()) })
+  need(useHistory.getState().past.length === 7, `${useHistory.getState().past.length} steps were noted, not 7`)
+  for (let i = seen.length - 1; i > 0; i--) { need(design() === seen[i], `step ${i} came back different`); undo() }
+  need(design() === seen[0] && get().supportSettings.fins.offset !== 2, 'undoing everything did not go back to the start')
+  undo()
+  need(design() === seen[0], 'undoing too often changed something')
+  for (let i = 1; i < seen.length; i++) { redo(); need(design() === seen[i], `redo ${i} came back different`) }
+  need(get().supportSettings.fins.offset === 2, 'redo left out a support setting')
+  // Dragging a slider is one step
+  const before = useHistory.getState().past.length
+  endStep()
+  for (const mm of [22, 23, 24]) get().setSize(mm)
+  need(useHistory.getState().past.length === before + 1, 'dragging a slider is more than one step')
+  // Saving is not a step, and is not forgotten
+  endStep()
+  get().saveSetToLibrary('Dragon')
+  need(useHistory.getState().past.length === before + 1, 'saving counts as a change')
+  undo()
+  need(get().dieSet.name === 'Dragon' && get().dieSet.savedId === get().diceLibrary[0].id, 'undo forgot where the set is saved')
+  // Fonts are kept by their place in the list, which an upload changes
+  endStep()
+  get().styleAllFaces({ fontIndex: 1 }, {})
+  get().addFont({ ...font, name: 'Mine', userUploaded: true })
+  endStep()
+  get().styleAllFaces({ fontIndex: 0 }, {})
+  undo()
+  need(get().loadedFonts[get().faces[0].texts[0].fontIndex].name === 'B', 'undo after an upload brings back another font')
+  undo()
+  need(get().loadedFonts[get().faces[0].texts[0].fontIndex].name === 'A', 'undo past an upload brings back another font')
+  stop()
+  return problems
+}
+
+/** My dice survive being saved to a file and restored, and nothing in a file can do harm */
+export function checkBackup(font) {
+  const problems = []
+  const need = (ok, message) => { if (!ok) problems.push(message) }
+  const get = useDiceStore.getState
+  const fonts = [{ ...font, name: 'A' }]
+  useDiceStore.setState({ designs: {}, activeMember: null, dieSet: null, diceLibrary: [], printNotes: [], defaults: {}, loadedFonts: fonts })
+  get().createSet({ name: 'Test', dice: [['d6', null], ['d8', 'crystal'], ['d%', null], ['d4', null]] })
+  get().setBorder({ style: 'knot' }, { wholeSet: true })
+  get().setRounding('edges')
+  get().setStand('edge')
+  get().addSVGEntry(0, '<svg viewBox="0 0 10 10"><path d="M1 1L9 1L5 9Z"/></svg>', 'a.svg')
+  get().saveSetToLibrary('Dragon')
+  get().openSingleDie()
+  get().setDiceType('d2')
+  get().saveDiceToLibrary('Coin', 'data:image/png;base64,AAAA')
+  get().addPrintNote({ kind: 'supports', worked: true, note: 'fine' })
+  get().saveDefaults('case')
+  const { diceLibrary, printNotes, defaults } = get()
+  const file = makeBackup({ diceLibrary, printNotes, defaults })
+  const again = get().restoreBackup(file)
+  need(again.added === 0 && again.same === 2 && get().diceLibrary.length === 2, 'restoring what is already there added it again')
+  useDiceStore.setState({ diceLibrary: [], printNotes: [], defaults: {} })
+  const back = get().restoreBackup(file)
+  need(back.added === 2 && !back.unreadable && !back.missingFonts.length, `restoring gave ${JSON.stringify(back)}`)
+  need(get().printNotes.length === 1 && get().defaults.case, 'notes or defaults were lost')
+  const plain = list => JSON.stringify(list.map(e => (e.dice ?? [e]).map(d => [d.diceType, d.diceShape, d.sizeInMM, d.pose, d.rounding, d.faces.map(f => [f.border, f.svgs?.map(s => s.svgData), f.texts.map(t => [t.text, t.size, t.x, t.y, t.rot, t.depth, t.fontName])])])))
+  need(plain(get().diceLibrary) === plain(diceLibrary), 'dice came back different')
+  get().diceLibrary.forEach(e => get().loadDiceFromLibrary(e.id))
+  // One that was changed since is kept beside the other
+  get().setSize(33)
+  useDiceStore.setState({ diceLibrary: get().diceLibrary.map(e => (e.kind === 'set' ? e : { ...e, sizeInMM: 33 })) })
+  need(get().restoreBackup(file).added === 1 && get().diceLibrary.length === 3, 'a changed die was replaced or ignored')
+  for (const bad of ['', '{}', '[]', '{"app":"OpenDice","version":9,"dice":[]}']) {
+    try { get().restoreBackup(bad); problems.push(`accepted ${bad || 'an empty file'}`) } catch { /* as it should */ }
+  }
+  const odd = JSON.stringify({ app: 'OpenDice', version: 1, dice: [null, 5, { diceType: 'd6' }, { diceType: 'constructor', sizeInMM: 5, faces: [] }, { diceType: 'd6', sizeInMM: 18, faces: [{}] }, { kind: 'set', dice: [] }] })
+  const result = get().restoreBackup(odd)
+  need(result.added === 0 && result.unreadable === 6, `odd entries gave ${JSON.stringify(result)}`)
+  return problems
+}
+
+/** Dice on a plate stand on it, inside it and apart, and are the same dice */
+export function checkPlates() {
+  const problems = []
+  const need = (ok, message) => { if (!ok) problems.push(message) }
+  const solids = ['d4', 'd6', 'd8', 'd10', 'd%', 'd12', 'd20'].map(type => buildDieSolid({ diceType: type, sizeInMM: type === 'd20' ? 30 : 22 }))
+  for (const plate of [{ width: 218, depth: 122, gap: 3 }, { width: 100, depth: 50, gap: 5 }, { width: 34, depth: 60, gap: 1 }]) {
+    const plates = arrangeOnPlates(solids, plate)
+    need(plates.flat().length === 7, 'a die is missing')
+    if (plate.width === 218) need(plates.length === 1, 'a set needs more than one large plate')
+    for (const meshes of plates) {
+      const boxes = meshes.map(({ points }) => [0, 1, 2].map(k => [Math.min(...points.map(p => p[k])), Math.max(...points.map(p => p[k]))]))
+      need(boxes.every(b => Math.abs(b[1][0]) < 1e-6), 'a die does not stand on the plate')
+      need(boxes.every(b => [[0, plate.width], [2, plate.depth]].every(([k, size]) => b[k][0] >= -size / 2 - 1e-3 && b[k][1] <= size / 2 + 1e-3)), 'a die hangs over the edge')
+      boxes.forEach((a, i) => boxes.slice(i + 1).forEach(b => need([0, 2].some(k => Math.max(a[k][0], b[k][0]) - Math.min(a[k][1], b[k][1]) > plate.gap - 1e-3), 'dice are too close')))
+    }
+    const volume = plates.flat().reduce((sum, { points, triangles }) => sum + triangles.reduce((s, ids) => {
+      const [a, b, c] = ids.map(id => points[id])
+      return s + (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
+    }, 0), 0)
+    need(Math.abs(volume / solids.reduce((sum, s) => sum + measureVolume(s), 0) - 1) < 1e-3, 'dice are mirrored or changed')
+    need(plates.flat().every(m => !openEdges(m.triangles)), 'a die has open edges')
+  }
+  try { layoutPlates([[50, 50]], { width: 40, depth: 60, gap: 1 }); problems.push('accepted a die bigger than the plate') } catch { /* as it should */ }
+  need(layoutPlates([[30, 50]], { width: 60, depth: 40, gap: 1 })[0][0].turned, 'a long die is not turned to fit')
+  return problems
+}
+
+/** Fine detail is noticed, and the usual dice are not complained about */
+export function checkPrintWarnings(font) {
+  const problems = []
+  const need = (ok, message) => { if (!ok) problems.push(message) }
+  const ring = (half, way = 1) => [[-half, -half], [half, -half], [half, half], [-half, half]].slice()[way > 0 ? 'slice' : 'reverse']()
+  const { lines, gaps } = widthsOf([ring(2), ring(1.8, -1)])
+  need(Math.abs(Math.min(...lines.map(l => l.width)) - 0.2) < 1e-6 && Math.abs(Math.min(...gaps.map(g => g.width)) - 3.6) < 1e-6, 'widths are measured wrong')
+  const get = useDiceStore.getState
+  useDiceStore.setState({ designs: {}, activeMember: null, dieSet: null, loadedFonts: [font] })
+  for (const [type, shapes] of Object.entries(DIE_SHAPES)) shapes.forEach((s, i) => {
+    useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {} })
+    get().setDiceType(type)
+    get().setDiceShape(i ? s.id : null)
+    const found = checkPrint(get(), [font])
+    need(!found.length, `${type} ${s.id} is said to have ${found.map(f => `${f.kind} ${f.width.toFixed(2)}`)}`)
+  })
+  get().setDiceType('d6')
+  get().styleAllFaces({ size: 1.5 }, {})
+  need(checkPrint(get(), [font]).some(f => f.kind === 'line'), 'tiny numbers are not noticed')
+  return problems
+}
+
+/** The resin worked out matches the finished die */
+export function checkResinUse(font) {
+  const problems = []
+  const get = useDiceStore.getState
+  for (const type of ['d6', 'd20']) {
+    useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null, loadedFonts: [font] })
+    get().setDiceType(type)
+    const die = get()
+    const { faceDescriptors, allFaces } = describeDie(die)
+    const blank = buildDieSolid(die)
+    const solid = applyEngravingsSealed(blank, buildEngravings(faceDescriptors, die.faces, [font]))
+    const whole = unionSupports(solid, buildSupportShapes(solid, withDecoration(allFaces, die.faces, [font]), die.supportSettings, [], blank))
+    const used = resinFor({ die, faces: die.faces, loadedFonts: [font], supportsEnabled: true, supportSettings: die.supportSettings, pinLocations: [] })
+    const off = (used.die + used.supports) / (measureVolume(whole) / 1000) - 1
+    if (Math.abs(off) > 0.05) problems.push(`${type}: ${(off * 100).toFixed(1)}% out`)
+  }
+  return problems
+}
+
+/** Pockets for dice of other sizes than the ones designed */
+export function checkOwnDice() {
+  const problems = []
+  const get = useDiceStore.getState
+  useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null })
+  get().setCaseSetting('ownSizes', { old: { height: 9, width: 9 } })
+  get().createSet({ name: 'Mine', dice: [['d4', null], ['d10', null], ['d20', null]], owned: true })
+  if (!get().dieSet.owned || Object.keys(get().caseSettings.ownSizes).length) problems.push('does not start afresh')
+  const dice = getSetDice(get())
+  const settings = { clearance: 0.4, depth: 50 }
+  const before = planCase(dice, settings)
+  const ownSizes = Object.fromEntries(before.dice.map((d, i) => [dice[i].id, { height: d.natural.height * [0.8, 1.2, 1][i], width: d.natural.width * [0.8, 0.9, 1.3][i] }]))
+  const plan = planCase(dice, { ...settings, ownSizes })
+  const { tray } = buildCase(plan)
+  if (openEdges(toMesh(tray).triangles)) problems.push('has open edges')
+  plan.dice.forEach((d, i) => {
+    const points = geom3.toPolygons(buildDieSolid({ ...dice[i], pose: null })).flatMap(p => poly3.toPoints(p)).map(d.place)
+    const { height, width } = ownSizes[dice[i].id]
+    const tall = Math.max(...points.map(p => p[1])) - Math.min(...points.map(p => p[1]))
+    const wide = Math.max(...points.map(a => Math.max(...points.map(b => Math.hypot(a[0] - b[0], a[2] - b[2])))))
+    if (Math.abs(tall - height) > 0.05 || Math.abs(wide - width) > 0.05) problems.push(`${dice[i].diceType} is ${tall.toFixed(1)} x ${wide.toFixed(1)}, not ${height.toFixed(1)} x ${width.toFixed(1)}`)
+    const solid = geom3.create(geom3.toPolygons(buildDieSolid({ ...dice[i], pose: null })).map(p => poly3.create(poly3.toPoints(p).map(d.place))))
+    const clash = up => measureVolume(jscad.booleans.intersect(jscad.transforms.translate([0, up, 0], solid), tray))
+    if (clash(0.05) > 0.01 || clash(4) > 0.01) problems.push(`${dice[i].diceType} does not fit its pocket`)
+    if (!(clash(-0.05) > 0)) problems.push(`${dice[i].diceType} is not resting on anything`)
+  })
+  return problems
+}
+
+/** Artwork is the right way out whichever way it was drawn, and keeps its holes */
+export function checkArtwork() {
+  const problems = []
+  const die = { diceType: 'd6', sizeInMM: 20 }
+  const [face] = describeDie(die).faceDescriptors
+  const side = 2 * face.faceRadius * 0.5 / 10 // mm for each unit of the drawing
+  const outer = ['M1 1L9 1L9 9L1 9Z', 'M1 1L1 9L9 9L9 1Z'], inner = ['M3 3L7 3L7 7L3 7Z', 'M3 3L3 7L7 7L7 3Z']
+  // Wide drawings keep their proportions, wherever their view box starts
+  const wide = measureBoundingBox(buildPathsShape({ center: [0, 0, 0], normal: [0, 0, 1], uBasis: [1, 0, 0], vBasis: [0, 1, 0], faceRadius: 10 }, { scale: 1 }, ['M10 20L50 20L50 30L10 30Z'], [10, 20, 40, 10]))
+  if ([-10, -2.5, 10, 2.5].some((v, i) => Math.abs([wide[0][0], wide[0][1], wide[1][0], wide[1][1]][i] - v) > 0.01)) problems.push('a wide drawing is squashed or off centre')
+  for (const [paths, area] of [[[outer[0]], 64], [[outer[1]], 64], [[outer[0] + inner[1]], 48], [[outer[1] + inner[0]], 48], [['M0 0L2 0L2 2L0 2Z', 'M4 4L4 6L6 6L6 4Z'], 8]]) {
+    for (const mode of ['cut', 'emboss']) {
+      const solid = buildDieSolid(die)
+      const shape = buildPathsShape(face, { scale: 0.5, depth: 0.8, mode }, paths, [0, 0, 10, 10])
+      const made = applyEngravings(solid, [{ raised: mode === 'emboss', shape }])
+      const change = Math.abs(measureVolume(made) - measureVolume(solid)), deep = change / (area * side * side)
+      if (openEdges(toMesh(made).triangles)) problems.push(`${paths} leaves open edges`)
+      if (deep < 0.6 || deep > 1.1) problems.push(`${paths}, ${mode}: ${deep.toFixed(2)} mm deep`)
+    }
+  }
+  return problems
+}
+
+/** The name and logo on a lid follow their own size and position, and stay in the room there is */
+export function checkLidMarks(font) {
+  const problems = []
+  const need = (ok, message) => { if (!ok) problems.push(message) }
+  // There is no browser here to read an SVG, so stand in for the little that is used of it
+  globalThis.DOMParser ??= class { parseFromString(text) { return { querySelectorAll: tag => (tag === 'path' ? [{ getAttribute: () => text.match(/ d="([^"]+)"/)[1] }] : []) } } }
+  const logo = { svgData: '<svg viewBox="0 0 40 20"><path d="M5 5L35 5L35 15L5 15Z"/></svg>', size: 50, x: 0, y: 80 }
+  const name = { text: 'Dragon', font, size: 70, x: 0, y: -80 }
+  const room = [88, 68], middle = -100
+  const boxOf = shape => { const [lo, hi] = measureBoundingBox(shape); return { w: hi[0] - lo[0], d: hi[2] - lo[2], x: (lo[0] + hi[0]) / 2, y: (lo[2] + hi[2]) / 2 - middle, low: lo[1], high: hi[1] } }
+  const marks = mark => lidMark(room, middle, mark).map(boxOf)
+  const [l, n] = marks({ logo, name })
+  need(Math.abs(n.w - 0.7 * 88) < 0.1 && Math.abs(l.w - 0.5 * 88) < 0.1 && Math.abs(l.w / l.d - 3) < 0.01, 'sizes are not as asked')
+  need(l.y > n.y && Math.abs(l.x) < 0.01 && Math.abs(n.x) < 0.01, 'the logo is not above the name')
+  need(Math.abs(n.high - 0.6) < 0.01 && Math.abs(l.high - 0.6) < 0.01, 'they are not 0.6 mm deep')
+  const [l2, n2] = marks({ logo: { ...logo, size: 20, x: 100 }, name })
+  need(l2.w < l.w / 2 && l2.x > 30 && JSON.stringify(n2) === JSON.stringify(n), 'changing the logo changes the name')
+  for (const size of [5, 60, 100]) for (const x of [-100, 0, 100]) for (const y of [-100, 100]) {
+    for (const m of marks({ logo: { ...logo, size, x, y }, name: { ...name, size, x, y } })) {
+      need(Math.abs(m.x) + m.w / 2 < room[0] / 2 + 0.01 && Math.abs(m.y) + m.d / 2 < room[1] / 2 + 0.01, `at ${size}%, ${x}, ${y} it runs off the lid`)
+    }
+  }
+  const [gt] = lidMark(room, middle, { logo: { ...GT_LOGO, size: 60, x: 0, y: 0 } })
+  need(gt && !openEdges(toMesh(gt).triangles) && measureVolume(gt) > 0, 'the GT logo is not a solid shape')
+  // A logo needs no name. Alone it is in the middle, and moves up to make room for one, unless you placed it.
+  const get = useDiceStore.getState
+  const laid = () => { const c = get().caseSettings; return [c.nameY, c.logoY, c.logoSize].join() }
+  get().createSet({ name: 'Logo', dice: [['d6', null]] })
+  need(markFor(get(), getSetDice(get())) === null, 'a new lid is not plain')
+  get().setCaseLogo(GT_LOGO)
+  const alone = markFor(get(), getSetDice(get()))
+  need(alone?.logo && !alone.name && lidMark(room, middle, alone).length === 1 && laid() === '0,0,80', 'a logo does not work alone')
+  get().setCaseNamed(true)
+  need(markFor(get(), getSetDice(get())).name && laid() === '-80,80,50', 'the name and logo are not arranged')
+  get().setCaseNamed(false)
+  need(laid() === '0,0,80', 'the logo does not go back to the middle')
+  get().setCaseSetting('logoY', 30)
+  get().setCaseNamed(true)
+  need(laid() === '-80,30,50', 'a logo you placed moves')
+  get().setCaseLogo(null)
+  need(!markFor(get(), getSetDice(get())).logo && laid().startsWith('0,'), 'a name alone is not in the middle')
+  // Even one on top of the other leaves the lid sealed
+  useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null })
+  useDiceStore.getState().createSet({ name: 'Marks', dice: [['d6', null], ['d20', null]] })
+  const plan = planCase(getSetDice(useDiceStore.getState()), { clearance: 0.4, depth: 50, lid: true, hingeGap: 0.3, stackable: true, ridgeSqueeze: 0.15 })
+  for (const y of [0, 80]) {
+    const { lid } = buildCase(plan, [font], { logo: { ...logo, y }, name: { ...name, y: -y } })
+    need(!openEdges(toMesh(lid).triangles), `the lid has open edges with them at ${y}`)
+    // The preview draws no lines across the flat top, only round the marks
+    const z = -plan.size[2] - 2 * plan.lid.out // the middle of the lid
+    const clear = clearOfRing(plan.size, true)
+    const boxes = lidMark(clear, z, { logo: { ...logo, y }, name: { ...name, y: -y } }).map(m => measureBoundingBox(m))
+    const lines = outlineOf(lid, 35).getAttribute('position')
+    let stray = 0
+    for (let i = 0; i < lines.count; i += 2) {
+      const [a, b] = [i, i + 1].map(k => [lines.getX(k), lines.getY(k), lines.getZ(k)]), m = a.map((v, k) => (v + b[k]) / 2)
+      if (Math.abs(a[1]) > 0.01 || Math.abs(b[1]) > 0.01 || Math.abs(m[0]) > clear[0] / 2 || Math.abs(m[2] - z) > clear[1] / 2) continue
+      if (!boxes.some(([lo, hi]) => [0, 2].every(k => m[k] > lo[k] - 0.1 && m[k] < hi[k] + 0.1))) stray++
+    }
+    need(!stray, `the preview has ${stray} stray lines on the lid`)
+  }
+  return problems
 }

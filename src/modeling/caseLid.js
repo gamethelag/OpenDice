@@ -1,7 +1,8 @@
 import * as jscad from '@jscad/modeling'
 import { outlineAround } from '../geometry/outlineAround.js'
 import { block, circle, bar, sealed } from './blocks.js'
-import { ringGroove, RING_ROOM } from './caseRing.js'
+import { ringGroove, RING_ROOM, clearOfRing } from './caseRing.js'
+import { lidMark } from './caseMarks.js'
 
 /*
  * A lid for the dice case, printed in one go with it: open, flat on the bed
@@ -29,7 +30,8 @@ const THIN = 0.8            // walls between recesses that would be thinner than
 const BARREL = 4            // radius of the hinge (mm)
 const PIN = 2.6, PIN_TIP = 0.6 // radius of the pins (mm)
 const KNUCKLES = [6, 9, 6]  // lengths of the hinge's parts: tray, lid, tray (mm)
-const TWO_HINGES = 70       // trays at least this wide have two (mm)
+const TWO_HINGES = 70       // trays at least this wide have two, and others one long one, so that the lid can't twist (mm)
+const BESIDE = 5            // from the side of the tray to the hinge (mm)
 
 const STRIP = 1.2           // thickness of the strip that bends (mm)
 const STRIP_LENGTH = 40     // (mm)
@@ -52,6 +54,9 @@ export const heightWithLid = (trayHeight, dice, stackable) => {
   return Math.max(LEAST_HEIGHT, trayHeight + extra, ...dice.map(d => d.top - d.pocketDepth + HEADROOM + ROOF + extra))
 }
 
+/** How far the lid can shift in its hinge: the pins are 45° cones, so more than the gap between them and their sockets */
+const shift = gap => gap * Math.SQRT2
+
 /** Where the hinge turns, and how much room tray and lid take on the bed as [width, height, depth] */
 export function planLid([width, height, depth], gap, stackable) {
   const out = BARREL + gap + 0.1 // from the back of the tray to the middle of the hinge
@@ -59,11 +64,11 @@ export function planLid([width, height, depth], gap, stackable) {
   return { gap, out, stackable, front: ridgeOut(gap), axis: { y: height, z: -depth / 2 - out }, print: [width, height + top, 2 * depth + 2 * out + reach + ridgeOut(gap)] }
 }
 
-const ridgeOut = gap => GRIP + gap + 0.4
+const ridgeOut = gap => GRIP + shift(gap) + 0.4
 function clipSizes(gap) {
   const inner = ridgeOut(gap) + 0.3 // from the front of the tray to the inside of the hook
   const bump = inner - 0.4
-  const at = RIDGE_AT + GRIP + gap + 0.2 // middle of the hook's bump below the rim
+  const at = RIDGE_AT + GRIP + shift(gap) + 0.2 // middle of the hook's bump below the rim
   return { inner, bump, at, reach: inner + 3.6, top: at + bump + 1.7 }
 }
 
@@ -132,25 +137,26 @@ function recesses(dice, height, axis, play) {
   return [...cuts, ...openings]
 }
 
-/** What to add to a tray and cut out of it for the hinge and clip, and the lid itself */
-export function lidParts({ size: [width, height, depth], dice, lid: { gap, out, stackable, axis } }) {
+/** What to add to a tray and cut out of it for the hinge and clip, and the lid itself. `mark` is what to engrave on it, see lidMark. */
+export function lidParts({ size: [width, height, depth], dice, lid: { gap, out, stackable, axis } }, mark = null) {
   const back = -depth / 2, front = depth / 2
   const lidNear = back - 2 * out, lidFar = lidNear - depth
   const add = [], lidAdd = [], lidCuts = []
 
   // Hinge
-  const [first, middle, last] = KNUCKLES
-  const whole = first + middle + last + 2 * gap
-  const side = width / 2 - 5 - whole / 2
+  const [first, short, last] = KNUCKLES
+  const two = width >= TWO_HINGES
+  const whole = two ? first + short + last + 2 * gap : width - 2 * BESIDE
+  const side = width / 2 - BESIDE - whole / 2
   const section = knuckle(out, height)
   const pin = PIN - PIN_TIP
-  for (const x of width >= TWO_HINGES ? [-side, side] : [0]) {
+  for (const x of two ? [-side, side] : [0]) {
     const a = x - whole / 2 + first, b = x + whole / 2 - last // where the tray's parts end
     add.push(bar(section, [a - first, a], back, -1), bar(section, [b, b + last], back, -1),
       cone(a - 0.1, 1, PIN + 0.1, pin + 0.1, axis), cone(b + 0.1, -1, PIN + 0.1, pin + 0.1, axis))
     lidAdd.push(bar(section, [a + gap, b - gap], lidNear, 1))
     // The same cones, larger by the gap all over
-    const larger = PIN + gap * Math.SQRT2
+    const larger = PIN + shift(gap)
     lidCuts.push(cone(a, 1, larger, pin + gap * 1.5, axis), cone(b, -1, larger, pin + gap * 1.5, axis))
   }
 
@@ -170,12 +176,14 @@ export function lidParts({ size: [width, height, depth], dice, lid: { gap, out, 
   const [cx, cz] = [width / 2 - CORNER, depth / 2 - CORNER]
   const shell = outlineAround([[cx, cz], [-cx, cz], [-cx, -cz], [cx, -cz]].flatMap(([x, z]) => circle(x, z + (lidNear + lidFar) / 2, CORNER, 48)))
   const roof = ROOF + (stackable ? RING_ROOM : 0)
+  // Cut one by one, as a name and a logo can overlap
+  const engraved = mark ? lidMark(clearOfRing([width, height, depth], stackable), (lidNear + lidFar) / 2, mark) : []
   const room = recesses(dice, height, axis, gap).map(({ outline, floor }) => block(outline, Math.max(roof, floor), height + 1))
   return {
     add, cut: [slot, ...(stackable ? [ringGroove([width, depth], 0)] : [])],
     buildLid: () => sealed(nudge => {
       const box = subtract(block(shell, 0, height - SEAM), ...room.map(nudge))
-      return subtract(union(box, ...lidAdd.map(nudge)), ...lidCuts, ...(stackable ? [ringGroove([width, depth], (lidNear + lidFar) / 2)] : []))
+      return subtract(union(box, ...lidAdd.map(nudge)), ...lidCuts, ...engraved.map(nudge), ...(stackable ? [ringGroove([width, depth], (lidNear + lidFar) / 2)] : []))
     }, 'lid'),
   }
 }

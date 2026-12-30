@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { useDiceStore } from '../state/useDiceStore.js'
 import { setTitle } from '../state/setDice.js'
-import { COMMON_DICE, MORE_DICE } from '../geometry/dieInfo.js'
 import { DieTile } from './DieTile.jsx'
+import { AddDie } from './AddDie.jsx'
 
 /** The dice in the set being made, or a way to start one from a single die */
 export function SetBar({ onStep }) {
@@ -13,11 +13,14 @@ export function SetBar({ onStep }) {
     return (
       <div className="set-offer">
         <span>Single die</span>
-        {dieSet
+        {dieSet?.owned && <button className="btn btn-small" onClick={() => openSetMember(dieSet.members[0].id)}>Go to your case</button>}
+        {dieSet && !dieSet.owned
           ? <button className="btn btn-small" onClick={() => openSetMember(dieSet.members[0].id)}>Go to your set</button>
           : <button className="btn btn-small" onClick={openStart}>Make a set</button>}
-        <button className="btn btn-small" onClick={addSingleToSet}
-          title={dieSet ? 'Put this die in your set, as it is now' : 'Start a set with this die, then add more'}>Add to set</button>
+        {!dieSet?.owned && (
+          <button className="btn btn-small" onClick={addSingleToSet}
+            title={dieSet ? 'Put this die in your set, as it is now' : 'Start a set with this die, then add more'}>Add to set</button>
+        )}
       </div>
     )
   }
@@ -42,16 +45,7 @@ export function SetBar({ onStep }) {
           <span>{adding ? 'Close' : 'Add'}</span>
         </button>
       </div>
-      {adding && (
-        <div className="set-add">
-          <p className="quiet">Choose a die to add. It takes on the style of the die you're looking at.</p>
-          <div className="die-tiles">
-            {[...COMMON_DICE, ...MORE_DICE].map(type => (
-              <DieTile key={type} diceType={type} label={type.toUpperCase()} selected={false} onClick={() => add(type)} />
-            ))}
-          </div>
-        </div>
-      )}
+      {adding && <AddDie about="Choose a die to add. It takes on the style of the die you're looking at." onAdd={add} />}
     </>
   )
 }

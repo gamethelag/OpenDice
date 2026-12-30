@@ -6,16 +6,32 @@ export const DESIGN_FIELDS = ['sizeInMM', 'secondSize', 'd2Sides', 'd2Height', '
 /** "Dragon" is shown as "Dragon set", but "My first set" or "Crystal set, Rye" as it is */
 export const setTitle = name => (/\bset\b/i.test(name.trim()) ? name.trim() : `${name.trim()} set`)
 
+/** What to call the set being made */
+export const setLabel = dieSet => (dieSet.owned ? 'case for your own dice' : setTitle(dieSet.name))
+
 /** Name to offer when saving a set: "Crystal set, Caesar Dressing", with the font used most. Once saved, it keeps its name. */
 export function suggestSetName(dieSet, dice, fonts) {
-  if (dieSet.savedId) return dieSet.name
+  if (dieSet.savedId || dieSet.owned) return dieSet.name
+  const font = fonts[mostUsedFont(dice, fonts)]?.name
+  return font ? `${setTitle(dieSet.name)}, ${font}` : setTitle(dieSet.name)
+}
+
+/** The font used most on some dice */
+export function mostUsedFont(dice, fonts) {
   const uses = new Map()
-  for (const { fontIndex } of dice.flatMap(d => d.faces).flatMap(f => f.texts)) {
-    const font = fonts[fontIndex]?.name
-    if (font) uses.set(font, (uses.get(font) ?? 0) + 1)
+  for (const { fontIndex } of dice.flatMap(d => d.faces).flatMap(f => f.texts)) uses.set(fontIndex, (uses.get(fontIndex) ?? 0) + 1)
+  const [most] = [...uses].filter(([i]) => fonts[i]).sort((a, b) => b[1] - a[1])
+  return most ? most[0] : 0
+}
+
+/** What to engrave on the lid of a set's case, for buildCase, or null. The name and font follow the set until chosen. */
+export function markFor({ caseSettings: { named, name, nameFont, nameSize, nameX, nameY, logo, logoSize, logoX, logoY }, dieSet, loadedFonts }, dice) {
+  if (!named && !logo) return null
+  const chosen = loadedFonts.find(f => f.name === nameFont)
+  return {
+    name: named ? { text: name ?? dieSet.name, font: chosen ?? loadedFonts[mostUsedFont(dice, loadedFonts)], size: nameSize, x: nameX, y: nameY } : null,
+    logo: logo && { svgData: logo.svgData, size: logoSize, x: logoX, y: logoY },
   }
-  const [most] = [...uses].sort((a, b) => b[1] - a[1])
-  return most ? `${setTitle(dieSet.name)}, ${most[0]}` : setTitle(dieSet.name)
 }
 
 /** For saving: faces refer to fonts by position, which changes when you upload one, so note their names */

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 
-function CommitNumberInput({ label, min, max, step, value, onChange }) {
+/** A number that is only taken once you finish typing it */
+export function CommitNumberInput({ label, min, max, step, value, onChange }) {
   const [draft, setDraft] = useState(String(value))
 
   // Keep draft in sync when external value changes (e.g. linked sliders)
@@ -8,7 +9,8 @@ function CommitNumberInput({ label, min, max, step, value, onChange }) {
 
   const commit = (raw) => {
     const v = parseFloat(raw)
-    if (!isNaN(v)) onChange(Math.min(max, Math.max(min, v)))
+    const next = Math.min(max, Math.max(min, v))
+    if (!isNaN(v) && next !== value) onChange(next)
     else setDraft(String(value)) // revert if unparseable
   }
 

@@ -5,8 +5,8 @@ import { DIE_SHAPES } from '../geometry/dieShapes.js'
 import { DieDrawing, DieTile } from './DieTile.jsx'
 import { FineTune } from './FineTune.jsx'
 
-/** Build a set from any mix of dice and styles */
-export function CustomSet({ onCreate, onBack }) {
+/** Build a set from any mix of dice and styles, or choose the real dice that need a case */
+export function CustomSet({ owned = false, onCreate, onBack }) {
   const [dice, setDice] = useState([]) // [type, shape], as in DICE_SETS
   const add = more => setDice(list => [...list, ...more])
   const remove = index => setDice(list => list.filter((_, i) => i !== index))
@@ -32,8 +32,10 @@ export function CustomSet({ onCreate, onBack }) {
     <main className="start">
       <div className="start-inner">
         <div>
-          <h2 className="start-title">Custom set</h2>
-          <p className="start-about">Click a die to add it. Click it again to add another.</p>
+          <h2 className="start-title">{owned ? 'Which dice do you have?' : 'Custom set'}</h2>
+          <p className="start-about">
+            {owned ? 'Click the shape closest to each die, or again for another the same. You enter their sizes next.' : 'Click a die to add it. Click it again to add another.'}
+          </p>
         </div>
         <div className="button-pair custom-fill">
           <span className="field-label">Add a whole set</span>
@@ -48,7 +50,7 @@ export function CustomSet({ onCreate, onBack }) {
       <div className="custom-tray">
         <div className="custom-tray-inner">
           <button className="btn" onClick={onBack}>Back</button>
-          <div className="custom-chosen" role="group" aria-label="Dice in your set">
+          <div className="custom-chosen" role="group" aria-label={owned ? 'Dice for your case' : 'Dice in your set'}>
             {dice.length === 0 && <span className="quiet">Your dice will appear here</span>}
             {dice.map(([type, shape], i) => {
               const name = dieName({ diceType: type, diceShape: shape })
@@ -61,8 +63,8 @@ export function CustomSet({ onCreate, onBack }) {
             })}
           </div>
           {dice.length > 0 && <button className="btn-link" onClick={() => setDice([])}>Clear</button>}
-          <button className="btn btn-primary" disabled={!dice.length} onClick={() => onCreate({ name: 'Custom', dice })}>
-            {dice.length === 0 ? 'Create set' : `Create set of ${dice.length}`}
+          <button className="btn btn-primary" disabled={!dice.length} onClick={() => onCreate({ name: owned ? 'My dice' : 'Custom', dice, owned })}>
+            {owned ? 'Next: their sizes' : dice.length === 0 ? 'Create set' : `Create set of ${dice.length}`}
           </button>
         </div>
       </div>

@@ -2,6 +2,7 @@ import { useDiceStore } from '../state/useDiceStore.js'
 import { RangeRow } from './RangeRow.jsx'
 import { Segmented } from './Segmented.jsx'
 import { FineTune } from './FineTune.jsx'
+import { PrintNotes } from './PrintNotes.jsx'
 import { Switch } from './Switch.jsx'
 import { SUPPORT_COLORS } from '../viewport/supportColors.js'
 
@@ -212,6 +213,8 @@ export function SupportsPanel() {
               />
             )}
           </section>
+
+          <PrintNotes kind="supports" />
         </>
       )}
     </>

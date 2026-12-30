@@ -6,6 +6,8 @@ import { describeDie, sharpFaces, roundingLimit } from '../modeling/buildDie.js'
 import { standOn } from '../geometry/diePose.js'
 import { defaultBorder } from '../geometry/faceBorders.js'
 import { designKey, DESIGN_FIELDS, getSetDice, nameFonts, findFonts } from './setDice.js'
+import { readStored, store, mergeSettings } from './stored.js'
+import { readBackup, mergeLibrary } from './libraryFile.js'
 import { getShape, presetSize, getShapeNumbers, describeShape, textSizeFor, cornerLabelSpots, edgeLabelSpots } from '../geometry/dieShapes.js'
 
 let _nextId = Date.now() // saved dice bring back ids from earlier visits, so never start over
@@ -144,21 +146,45 @@ function makeDefaultFaces(diceType = 'd20', sizeInMM = null, diceShape = null, s
 }
 
 // Library: named saves with thumbnails (persisted to localStorage)
-function loadLibrary() {
-  try {
-    const raw = localStorage.getItem('openDice_library')
-    return raw ? JSON.parse(raw) : []
-  } catch { return [] }
+const persistLibrary = list => store('library', list)
+
+// What suits a printer belongs to the printer, not to a die, so it is remembered between visits
+const loadZStretch = () => Math.min(5, Math.max(0, Number(readStored('zStretch', 0)) || 0))
+const USUAL_PRINTER = { plateWidth: 218, plateDepth: 122, plateGap: 3, onePlate: true, resinPrice: 30, currency: '£' }
+
+// Tuned for resin printing. Dice only weigh a few grams, so supports are light:
+// tips at the 0.25-0.3 mm usually advised for detailed parts, and fins on teeth of a similar area
+const USUAL_SUPPORTS = {
+  base:    { raft: true, lift: 3, raftThickness: 1, overhangAngle: 60 },
+  fins:    { enabled: true, offset: 1, thickness: 0.6, contactThickness: 0.2, cornerGap: 1.5, perforated: true, toothWidth: 0.6, gapWidth: 1 },
+  columns: { enabled: true, spacing: 2.5, tipShape: 'cone', tipDiameter: 0.25, ballDiameter: 0.5, columnDiameter: 0.6, numberCorners: false, square: false },
+  placed: { enabled: true },
+  bumpers: { enabled: false, radius: 0.6 },
+}
+// How a case is made (see planCase), and what is particular to one case
+const USUAL_CASE = { clearance: 0.4, depth: 50, lid: true, hingeGap: 0.3, stackable: true, ridgeSqueeze: 0.15, labels: false }
+const ONE_CASE = { named: false, name: null, nameFont: null, nameSize: 70, nameX: 0, nameY: 0, logo: null, logoSize: 80, logoX: 0, logoY: 0, ownSizes: {} }
+
+/** Where the name and logo go until you move them: the logo above the name, or either one in the middle */
+const lidLayout = ({ named, logo }) => (named && logo
+  ? { nameX: 0, nameY: -80, logoX: 0, logoY: 80, logoSize: 50 }
+  : { nameX: 0, nameY: 0, logoX: 0, logoY: 0, logoSize: 80 })
+/** Change what is on the lid, and lay it out again. Anything you have moved or resized stays as it is. */
+function arrangeLid(settings, change) {
+  const before = lidLayout(settings), next = { ...settings, ...change }, after = lidLayout(next)
+  for (const keys of [['nameX', 'nameY'], ['logoX', 'logoY'], ['logoSize']]) {
+    if (keys.every(k => settings[k] === before[k])) keys.forEach(k => { next[k] = after[k] })
+  }
+  return next
 }
 
-function persistLibrary(list) {
-  try { localStorage.setItem('openDice_library', JSON.stringify(list)) } catch { /* storage full or blocked: the list still works until reload */ }
-}
-
-// The printer's stretch belongs to the printer, not to a die, so it is remembered between visits
-function loadZStretch() {
-  try { return Math.min(5, Math.max(0, Number(localStorage.getItem('openDice_zStretch')) || 0)) } catch { return 0 }
-}
+const savedDefaults = readStored('defaults', {})
+/** The part of the settings that defaults and print notes are about */
+const settingsOf = (state, kind) => (kind === 'supports' ? state.supportSettings
+  : Object.fromEntries(Object.keys(USUAL_CASE).map(k => [k, state.caseSettings[k]])))
+const withSettings = (state, kind, settings) => (kind === 'supports'
+  ? { supportSettings: mergeSettings(USUAL_SUPPORTS, settings) }
+  : { caseSettings: { ...state.caseSettings, ...mergeSettings(USUAL_CASE, settings) } })
 
 let _nextPinId = 1
 const pinUid = () => String(_nextPinId++)
@@ -251,7 +277,7 @@ const openedDesign = (saved, fonts) => ({
 
 export const useDiceStore = create((set) => ({
   showStart: false,   // the "Make a set" screen
-  dieSet: null,       // { name, members: [{ id, diceType, diceShape }] }
+  dieSet: null,       // { name, members: [{ id, diceType, diceShape }], savedId, owned: whether it is only a case for real dice }
   activeMember: null, // which die of the set is being edited; null = a single die
   designs: {},        // see designKey
   lastShapes: {},
@@ -270,21 +296,13 @@ export const useDiceStore = create((set) => ({
   faces: makeDefaultFaces('d20'),
   loadedFonts: [],
   activeFontIndex: 0,
-  diceLibrary: loadLibrary(), // named saves with thumbnails
+  diceLibrary: readStored('library', []), // named saves with thumbnails
   dieColor: '#FF8826',
   engraveColor: '#3a2a18',
 
   // --- Print supports ---
   supportsEnabled: false,
-  supportSettings: {
-    // Tuned for resin printing. Dice only weigh a few grams, so supports are light:
-    // tips at the 0.25-0.3 mm usually advised for detailed parts, and fins on teeth of a similar area
-    base:    { raft: true, lift: 3, raftThickness: 1, overhangAngle: 60 },
-    fins:    { enabled: true, offset: 1, thickness: 0.6, contactThickness: 0.2, cornerGap: 1.5, perforated: true, toothWidth: 0.6, gapWidth: 1 },
-    columns: { enabled: true, spacing: 2.5, tipShape: 'cone', tipDiameter: 0.25, ballDiameter: 0.5, columnDiameter: 0.6, numberCorners: false, square: false },
-    placed: { enabled: true },
-    bumpers: { enabled: false, radius: 0.6 },
-  },
+  supportSettings: mergeSettings(USUAL_SUPPORTS, savedDefaults.supports),
   pinLocations: [],  // manually placed columns, or automatic ones removed: [{ id, faceIndex, u, v, removed }]
   pickingLowest: false, // choosing on the die which part of it is lowest
   hiddenSupports: [], // kinds of support left out of the preview; they are still exported
@@ -306,8 +324,8 @@ export const useDiceStore = create((set) => ({
   // --- Sets ---
   openStart: () => set({ showStart: true, pinMode: false, selectedFaceIndex: null }),
 
-  /** dice: [[type, shape]], as in diceSets.js */
-  createSet: ({ name, dice }) => set(state => {
+  /** dice: [[type, shape]], as in diceSets.js. owned: they are real dice, which only need a case. */
+  createSet: ({ name, dice, owned = false }) => set(state => {
     const setId = uid()
     const members = dice.map(([diceType, diceShape], i) => ({ id: `${setId}-${i}`, diceType, diceShape }))
     const remembered = { ...state, ...rememberDesign(state) }
@@ -317,7 +335,8 @@ export const useDiceStore = create((set) => ({
     const first = members[0]
     return {
       ...remembered,
-      dieSet: { name, members },
+      dieSet: { name, members, ...(owned && { owned }) },
+      caseSettings: { ...state.caseSettings, ...ONE_CASE },
       activeMember: first.id,
       diceType: first.diceType,
       diceShape: first.diceShape,
@@ -539,6 +558,7 @@ export const useDiceStore = create((set) => ({
     const [first] = members
     return {
       ...common,
+      caseSettings: { ...state.caseSettings, ...ONE_CASE },
       dieSet: { name: entry.name, members, savedId: entry.id },
       activeMember: first.id,
       diceType: first.diceType,
@@ -558,6 +578,60 @@ export const useDiceStore = create((set) => ({
     const diceLibrary = state.diceLibrary.filter(e => e.id !== id)
     persistLibrary(diceLibrary)
     return { diceLibrary }
+  }),
+
+  /** Add the dice in a backup file to My dice. Says what happened, or throws if it can't be read. */
+  restoreBackup: (text) => {
+    const state = useDiceStore.getState()
+    const { entries, unreadable, printNotes, defaults } = readBackup(text, uid)
+    const { library, added, same } = mergeLibrary(state.diceLibrary, entries, uid)
+    const notes = [...state.printNotes, ...printNotes.filter(n => !state.printNotes.some(o => o.id === n.id))]
+    const kept = { ...defaults, ...state.defaults } // the ones already here win
+    const isKept = [persistLibrary(library), store('printNotes', notes), store('defaults', kept)].every(Boolean)
+    set({ diceLibrary: library, printNotes: notes, defaults: kept })
+    const names = entries.flatMap(e => e.dice ?? [e]).flatMap(d => d.faces).flatMap(f => f.texts).map(t => t.fontName).filter(Boolean)
+    const missingFonts = [...new Set(names)].filter(n => !state.loadedFonts.some(f => f.name === n))
+    return { added, same, unreadable, missingFonts, isKept }
+  },
+
+  // --- Defaults and print notes ---
+  defaults: savedDefaults, // { supports, case }: settings to start with, where they differ from the usual ones
+  /** kind is 'supports' or 'case' */
+  saveDefaults: (kind) => set(state => {
+    const defaults = { ...state.defaults, [kind]: settingsOf(state, kind) }
+    store('defaults', defaults)
+    return { defaults }
+  }),
+  /** Go back to the settings the app comes with */
+  forgetDefaults: (kind) => set(state => {
+    const defaults = { ...state.defaults }
+    delete defaults[kind]
+    store('defaults', defaults)
+    return { defaults, ...withSettings(state, kind, {}) }
+  }),
+
+  printNotes: readStored('printNotes', []), // how prints came out: [{ id, kind, worked, note, date, settings }]
+  addPrintNote: ({ kind, worked, note }) => set(state => {
+    const printNotes = [{ id: uid(), kind, worked, note, date: new Date().toISOString(), settings: settingsOf(state, kind) }, ...state.printNotes]
+    store('printNotes', printNotes)
+    return { printNotes }
+  }),
+  removePrintNote: (id) => set(state => {
+    const printNotes = state.printNotes.filter(n => n.id !== id)
+    store('printNotes', printNotes)
+    return { printNotes }
+  }),
+  /** Go back to the settings a print was made with */
+  applyPrintNote: (id) => set(state => {
+    const { kind, settings } = state.printNotes.find(n => n.id === id)
+    return withSettings(state, kind, settings)
+  }),
+
+  printer: mergeSettings(USUAL_PRINTER, readStored('printer', {})), // the resin printer, and what its resin costs
+  setPrinter: (changes) => set(state => {
+    const printer = { ...state.printer, ...changes }
+    store('printer', printer)
+    return { printer }
   }),
 
   setDieColor:     (c) => set({ dieColor: c }),
@@ -680,13 +754,16 @@ export const useDiceStore = create((set) => ({
 
   blankExtra: 0.5, // how much further in than the engraving a matching blank's faces are (mm)
   setBlankExtra: (blankExtra) => set({ blankExtra }),
-  caseSettings: { clearance: 0.4, depth: 50, lid: true, hingeGap: 0.4, stackable: true }, // see planCase
+  caseSettings: { ...mergeSettings(USUAL_CASE, savedDefaults.case), ...ONE_CASE },
   setCaseSetting: (key, value) => set(state => ({ caseSettings: { ...state.caseSettings, [key]: value } })),
+  /** Whether the lid has a name, and its logo or null. Either can be there without the other. */
+  setCaseNamed: (named) => set(({ caseSettings: c }) => ({ caseSettings: arrangeLid(c, { named }) })),
+  setCaseLogo: (logo) => set(({ caseSettings: c }) => ({ caseSettings: arrangeLid(c, { logo }) })),
   lidClosed: false, // in the view of the case
   setLidClosed: (lidClosed) => set({ lidClosed }),
   zStretch: loadZStretch(), // how much too tall the printer makes things (%)
   setZStretch: (zStretch) => {
-    try { localStorage.setItem('openDice_zStretch', String(zStretch)) } catch { /* blocked: it still works until reload */ }
+    store('zStretch', zStretch)
     set({ zStretch })
   },
 

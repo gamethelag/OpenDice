@@ -1,5 +1,6 @@
-import * as jscad from '@jscad/modeling'
-import { writeSTL } from './writeSTL.js'
+import { writeSTL, writeMeshes } from './writeSTL.js'
+import { arrangeOnPlates } from './plate.js'
+import { downloadFile } from './downloadFile.js'
 import { useDiceStore } from '../state/useDiceStore.js'
 import { findFonts } from '../state/setDice.js'
 import { dieName } from '../geometry/dieInfo.js'
@@ -10,19 +11,33 @@ import { together } from '../modeling/caseLid.js'
 import { buildRing } from '../modeling/caseRing.js'
 import { buildSupportShapes, unionSupports } from '../modeling/supports/buildAllSupports.js'
 
-/** Download the blank to cast inside a die: smaller by its engraving's depth and a little extra, on every face */
-export async function exportBlankSTL({ die, faces, extra, filename, supportsEnabled, supportSettings }) {
+/** The blank to cast inside a die: smaller by its engraving's depth and a little extra, on every face */
+export function buildBlankToPrint({ die, faces, extra, supportsEnabled, supportSettings }) {
   const inset = deepestEngraving(faces) + extra
   const blank = buildInnerBlank(die, inset)
   if (!blank) throw new Error(`nothing is left of this die ${inset.toFixed(1)} mm in from its faces`)
   let { solid } = blank
   if (supportsEnabled && supportSettings) solid = unionSupports(solid, buildSupportShapes(solid, blank.allFaces, supportSettings, [], solid))
-  download(solid, filename)
+  return solid
+}
+
+export const exportBlankSTL = ({ filename, ...what }) => download(buildBlankToPrint(what), filename)
+
+/** Download finished dice or blanks laid out on as few build plates as possible, one file for each. Returns the file names. */
+export async function exportPlates(solids, { plateWidth: width, plateDepth: depth, plateGap: gap }, name) {
+  const plates = arrangeOnPlates(solids, { width, depth, gap })
+  const names = []
+  for (const [i, meshes] of plates.entries()) {
+    names.push(plates.length > 1 ? `${name}, plate ${i + 1} of ${plates.length}.stl` : `${name}, plate.stl`)
+    downloadFile(writeMeshes(meshes, useDiceStore.getState().zStretch), names[i])
+    await new Promise(r => setTimeout(r, 250)) // so that the browser doesn't swallow the next
+  }
+  return names
 }
 
 /** Download the tray for a set. It is for another printer than the dice, so their stretch setting is left out. */
-export function exportCaseSTL({ dice, settings, filename }) {
-  download(together(buildCase(planCase(dice, settings))), filename, 0)
+export function exportCaseSTL({ dice, settings, fonts, mark, filename }) {
+  download(together(buildCase(planCase(dice, settings), fonts, mark)), filename, 0)
 }
 
 export function exportHingeTestSTL({ settings, filename }) {
@@ -30,10 +45,11 @@ export function exportHingeTestSTL({ settings, filename }) {
 }
 
 export function exportRingSTL({ dice, settings, filename }) {
-  download(buildRing(planCase(dice, settings).size), filename, 0)
+  download(buildRing(planCase(dice, settings).size, settings.ridgeSqueeze), filename, 0)
 }
 
-export async function exportDiceSTL({ die, faces, loadedFonts, filename, supportsEnabled, supportSettings, pinLocations }) {
+/** The finished die, with its supports */
+export function buildDieToPrint({ die, faces, loadedFonts, supportsEnabled, supportSettings, pinLocations }) {
   const { faceDescriptors, allFaces } = describeDie(die)
   const blank = buildDieSolid(die)
   let solid = applyEngravingsSealed(blank, buildEngravings(faceDescriptors, faces, loadedFonts))
@@ -47,21 +63,13 @@ export async function exportDiceSTL({ die, faces, loadedFonts, filename, support
     }
   }
 
-  console.log('[STL] final polygons:', jscad.geometries.geom3.toPolygons(solid).length)
-
-  download(solid, filename ?? `${die.diceType}_${die.sizeInMM}mm.stl`)
+  return solid
 }
 
+export const exportDiceSTL = async ({ filename, ...what }) => download(buildDieToPrint(what), filename)
+
 function download(solid, filename, zStretch = useDiceStore.getState().zStretch) {
-  const blob = new Blob([writeSTL(solid, zStretch)], { type: 'application/octet-stream' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
+  downloadFile(writeSTL(solid, zStretch), filename)
 }
 
 export async function exportLibraryEntries(entries, loadedFonts) {

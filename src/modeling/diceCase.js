@@ -6,6 +6,7 @@ import { faceValue } from '../geometry/dieNumbering.js'
 import { outlineAround } from '../geometry/outlineAround.js'
 import { sharpFaces } from './buildDie.js'
 import { block, circle, sealed } from './blocks.js'
+import { pocketLabels, asOne } from './caseMarks.js'
 import { ringBeside, placedRing } from './caseRing.js'
 import { planLid, lidParts, heightWithLid, CORNER, LID_WALL, CLIP_WALL, LEAST_WIDTH } from './caseLid.js'
 
@@ -50,8 +51,15 @@ const spun = angle => {
 }
 const spanOf = (points, k) => [Math.min(...points.map(p => p[k])), Math.max(...points.map(p => p[k]))]
 
+/** Height of a die as it lies, and its widest point seen from above (mm) */
+function sizeOf(faces) {
+  const points = faces.flatMap(f => f.vertices)
+  const [low, high] = spanOf(points, 1)
+  return { height: high - low, width: Math.max(...points.map(a => Math.max(...points.map(b => Math.hypot(a[0] - b[0], a[2] - b[2]))))) }
+}
+
 /** Lay a die down, turned to be read from the front, and shape its pocket. The bottom of both is at a height of 0. */
-function layDie(die, { clearance, depth }) {
+function layDie(die, { clearance, depth, ownSizes }) {
   const sharp = sharpFaces({ ...die, pose: null })
   const value = faceValue(die.diceType)
   const values = die.faces.map(f => f.texts.map(t => parseFloat(t.text)).filter(n => !isNaN(n)).map(value))
@@ -94,7 +102,18 @@ function layDie(die, { clearance, depth }) {
   }
   const spin = spun(angle)
 
-  const faces = laid.map(f => turnFace(f, spin))
+  let faces = laid.map(f => turnFace(f, spin))
+  // A die you already have can be another size, or taller or wider for its size
+  const natural = sizeOf(faces)
+  const own = ownSizes?.[die.id]
+  const [tall, wide] = [(own?.height ?? natural.height) / natural.height, (own?.width ?? natural.width) / natural.width]
+  const scaled = ([x, y, z]) => [x * wide, y * tall, z * wide]
+  if (own) {
+    faces = faces.map(f => ({
+      ...f, vertices: f.vertices.map(scaled), center: scaled(f.center),
+      normal: normalize3([f.normal[0] / wide, f.normal[1] / tall, f.normal[2] / wide]),
+    }))
+  }
   const [low, high] = spanOf(faces.flatMap(f => f.vertices), 1)
   const height = high - low
   const raised = raisedBy(die.faces)
@@ -130,8 +149,12 @@ function layDie(die, { clearance, depth }) {
   return {
     top: high + lift - sink + raised, // the highest point of the die
     above,
-    width: Math.min(...[0, 1].map(k => spanOf(rim, k)).map(([a, b]) => b - a)),
-    place: p => { const [x, y, z] = spin(lay(p)); return [x, y + lift - sink, z] },
+    label: die.diceType.toUpperCase(),
+    natural, // its height and width as designed
+    rim,
+    // The flat bottom of the pocket, if it has one
+    floor: tipDown ? null : grown.find(f => f.normal[1] < -0.9999)?.vertices.map(([x, , z]) => [x, z]) ?? null,
+    place: p => { const [x, y, z] = scaled(spin(lay(p))); return [x, y + lift - sink, z] },
     pocket, pocketDepth, height, clearance,
     x: spanOf(rim, 0), z: spanOf(rim, 1),
   }
@@ -143,7 +166,9 @@ function layDie(die, { clearance, depth }) {
  * @param {Array}  dice      as from getSetDice
  * @param {object} settings  { clearance: gap all round each die (mm), depth: how much of its height is in the pocket (%),
  *   lid: whether it has a hinged lid, hingeGap: between the moving parts of the hinge (mm),
- *   stackable: whether it has a ridge and grooves for stacking, if it has a lid }
+ *   stackable: whether it has a ridge and grooves for stacking, if it has a lid,
+ *   ridgeSqueeze: how far the ridge's ribs are squeezed by the lid (mm), labels: whether each pocket says what goes in it,
+ *   ownSizes: { height, width } by id (mm), of real dice that differ from the ones here }
  * @returns {{ size: number[], dice: Array, print: number[], lid: object, ring: object }} `print` is the room the case takes on the printer,
  *   and `ring.print` with its stacking ridge beside it. `ring` is null if there is none, or no room for it on the bed. size is [width, height, depth] in mm. The tray is centred on x = z = 0, with
  *   its underside at a height of 0. Each die has `place`, which takes a point on the die to where it goes in the tray.
@@ -210,7 +235,7 @@ export function planCase(dice, settings) {
 
 function finish(size, dice, channels, margin, settings) {
   const lid = settings.lid ? planLid(size, settings.hingeGap, Boolean(settings.stackable)) : null
-  const plan = { size, dice, channels, margin, lid, print: lid?.print ?? size }
+  const plan = { size, dice, channels, margin, lid, print: lid?.print ?? size, ridgeSqueeze: settings.ridgeSqueeze ?? 0.15, labels: Boolean(settings.labels) }
   return { ...plan, ring: lid?.stackable ? ringBeside(plan, BED) : null }
 }
 
@@ -218,14 +243,19 @@ function finish(size, dice, channels, margin, settings) {
 export const planHingeTest = settings => finish([LEAST_WIDTH, 14, 16], [], [], 0, { ...settings, lid: true })
 
 /** The tray before anything is cut out of it, and what to cut */
-function caseParts({ size: [width, height, depth], dice, channels, margin }) {
+function caseParts({ size: [width, height, depth], dice, channels, margin, labels, lid }, fonts) {
   const [cx, cz] = [width / 2 - CORNER, depth / 2 - CORNER]
   const tray = block(outlineAround([[cx, cz], [-cx, cz], [-cx, -cz], [cx, -cz]].flatMap(([x, z]) => circle(x, z, CORNER, 48))), 0, height)
-  const cuts = dice.flatMap(({ pocket, pocketDepth, x, z, at, reach }) => {
+  const openings = [] // outlines of what is cut out of the top
+  const cuts = dice.flatMap(({ rim, pocket, pocketDepth, x, z, at, reach }) => {
     const middle = (x[0] + x[1]) / 2 + at[0]
     const half = Math.min(NOTCH, NOTCH_SHARE * (x[1] - x[0])) / 2
-    const notch = (from, to) => block(outlineAround([[middle - half, from], [middle + half, from], [middle + half, to], [middle - half, to]]),
-      height - pocketDepth + Math.min(LIP, pocketDepth / 3), height + 1)
+    const notch = (from, to) => {
+      const outline = outlineAround([[middle - half, from], [middle + half, from], [middle + half, to], [middle - half, to]])
+      openings.push(outline)
+      return block(outline, height - pocketDepth + Math.min(LIP, pocketDepth / 3), height + 1)
+    }
+    openings.push(outlineAround(rim.map(([a, b]) => [a + at[0], b + at[2]])))
     return [
       translate(at, geom3.create(pocket.map(f => poly3.create(f.vertices.map(v => [...v]))))),
       notch(reach[0], z[0] + at[2] + UNDER),
@@ -235,19 +265,35 @@ function caseParts({ size: [width, height, depth], dice, channels, margin }) {
   // Channels run almost from side to side, with rounded ends
   const end = width / 2 - margin - CHANNEL / 2
   for (const { z, down } of channels) {
-    cuts.push(block(outlineAround([-end, end].flatMap(x => circle(x, z, CHANNEL / 2, 48))), height - down + LIP, height + 1))
+    const outline = outlineAround([-end, end].flatMap(x => circle(x, z, CHANNEL / 2, 48)))
+    openings.push(outline)
+    cuts.push(block(outline, height - down + LIP, height + 1))
   }
-  return { tray, cuts }
+  let unlabelled = []
+  if (labels) {
+    const side = 1.5
+    const { cuts: marks, missing } = pocketLabels(dice, height, openings,
+      [side - width / 2, width / 2 - side, side - depth / 2, depth / 2 - (lid ? CLIP_WALL + 0.5 : side)], fonts)
+    if (marks.length) cuts.push(asOne(marks))
+    unlabelled = missing
+  }
+  return { tray, cuts, unlabelled }
 }
 
-/** The case as JSCAD solids, { tray, lid, ring }, where they are printed. The lid and ring are null if it has none. */
-export function buildCase(plan) {
-  const { tray, cuts } = caseParts(plan)
-  if (!plan.lid) return { tray: sealed(nudge => subtract(tray, ...cuts.map(nudge)), 'tray'), lid: null, ring: null }
-  const { add, cut, buildLid } = lidParts(plan)
+/**
+ * The case as JSCAD solids, { tray, lid, ring }, where they are printed. The lid and ring are null if it has none.
+ * `unlabelled` lists any dice whose label has no room.
+ * @param {Array} fonts  needed for labels
+ * @param {object} mark  what to engrave on the lid: see lidMark
+ */
+export function buildCase(plan, fonts = [], mark = null) {
+  const { tray, cuts, unlabelled } = caseParts(plan, fonts)
+  if (!plan.lid) return { tray: sealed(nudge => subtract(tray, ...cuts.map(nudge)), 'tray'), lid: null, ring: null, unlabelled }
+  const { add, cut, buildLid } = lidParts(plan, mark)
   return {
     tray: sealed(nudge => union(subtract(tray, ...cut, ...cuts.map(nudge)), ...add.map(nudge)), 'tray'),
     lid: buildLid(),
     ring: plan.ring && placedRing(plan),
+    unlabelled,
   }
 }

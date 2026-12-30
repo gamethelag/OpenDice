@@ -2,6 +2,9 @@ import { useState } from 'react'
 import { useDiceStore } from '../state/useDiceStore.js'
 import { getSetDice, suggestSetName } from '../state/setDice.js'
 import { RangeRow } from './RangeRow.jsx'
+import { PlateFields } from './PlateFields.jsx'
+import { PrintCheck } from './PrintCheck.jsx'
+import { ResinUse } from './ResinUse.jsx'
 import { FineTune } from './FineTune.jsx'
 import { deepestEngraving } from '../modeling/engraving.js'
 import { dieName, fileNameFor, volumeMl } from '../geometry/dieInfo.js'
@@ -20,6 +23,9 @@ export function ExportStep({ die, onExport, onExportSet, onSave, onSaveSet, isBu
   const alreadySaved = state.diceLibrary.some(e => e.id === state.dieSet?.savedId)
   const fileName = (typedName ?? suggested).trim().replace(/[\\/:*?"<>|]/g, '-') || suggested
 
+  const setFile = setName?.replace(/[\\/:*?"<>|]/g, '-')
+  const single = [{ ...die, faces: state.faces, pinLocations: state.pinLocations }]
+
   const parts = [fins.enabled && 'fins', columns.enabled && 'columns', placed.enabled && placedCount > 0 && 'manually placed columns'].filter(Boolean)
   const supports = !supportsEnabled || !parts.length ? 'None'
     : `${parts.join(', ').replace(/, ([^,]*)$/, ' and $1')}${base.raft ? ', on a raft' : ''}`
@@ -36,10 +42,11 @@ export function ExportStep({ die, onExport, onExportSet, onSave, onSaveSet, isBu
             <dt>Volume, without supports</dt><dd>{setDice.reduce((sum, d) => sum + volumeMl(d), 0).toFixed(1)} ml</dd>
             <dt>Supports</dt><dd className="sentence">{supports}</dd>
           </dl>
-          <button className="btn btn-primary btn-large" onClick={() => onExportSet(false)} disabled={busy}>
+          <PrintCheck dice={setDice} />
+          <button className="btn btn-primary btn-large" onClick={() => onExportSet(false, setFile)} disabled={busy}>
             {isExporting ? 'Exporting…' : `Export all ${setDice.length} dice`}
           </button>
-          <p className="quiet">Each die downloads as its own STL. Your browser may ask to allow several downloads.</p>
+          <PlateFields />
           <label className="field-label" htmlFor="set-name">Set name</label>
           <input id="set-name" className="text-input" value={typedSetName ?? suggestedSetName} onChange={e => setTypedSetName(e.target.value)} />
           <button className="btn btn-large" onClick={() => save(() => onSaveSet(setName))}>
@@ -59,6 +66,7 @@ export function ExportStep({ die, onExport, onExportSet, onSave, onSaveSet, isBu
           <dt>Volume, without supports</dt><dd>{volumeMl(die).toFixed(2)} ml</dd>
           {!setDice && <><dt>Supports</dt><dd className="sentence">{supports}</dd></>}
         </dl>
+        {!setDice && <PrintCheck dice={single} />}
         <label className="field-label" htmlFor="file-name">File name</label>
         <div className="file-name">
           <input id="file-name" className="text-input" value={typedName ?? suggested} onChange={e => setTypedName(e.target.value)} />
@@ -73,6 +81,8 @@ export function ExportStep({ die, onExport, onExportSet, onSave, onSaveSet, isBu
           </button>
         )}
       </section>
+      <ResinUse dice={setDice ?? single} disabled={busy} />
+
       <section className="panel-section">
         <h2 className="section-title">{setDice ? 'Matching blanks' : 'Matching blank'}</h2>
         <p className="quiet">
@@ -87,7 +97,7 @@ export function ExportStep({ die, onExport, onExportSet, onSave, onSaveSet, isBu
           {setDice ? "Export this die's blank" : 'Export blank'}
         </button>
         {setDice && (
-          <button className="btn btn-large" onClick={() => onExportSet(true)} disabled={busy}>Export all {setDice.length} blanks</button>
+          <button className="btn btn-large" onClick={() => onExportSet(true, setFile)} disabled={busy}>Export all {setDice.length} blanks</button>
         )}
       </section>
 

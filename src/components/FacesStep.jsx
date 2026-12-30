@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useDiceStore } from '../state/useDiceStore.js'
-import { getSetDice } from '../state/setDice.js'
+import { getSetDice, DESIGN_FIELDS } from '../state/setDice.js'
 import { layoutsFor } from '../geometry/dieInfo.js'
 import { FaceGrid } from './FaceGrid.jsx'
 import { TextTab } from './TextTab.jsx'
@@ -9,6 +9,7 @@ import { StyleFields } from './StyleFields.jsx'
 import { describeDie } from '../modeling/buildDie.js'
 import { textScales } from '../geometry/faceBorders.js'
 import { BorderSection } from './BorderSection.jsx'
+import { PrintCheck } from './PrintCheck.jsx'
 import { Segmented } from './Segmented.jsx'
 
 /** With no face selected, everything here changes all faces */
@@ -41,9 +42,17 @@ export function FacesStep({ onFocusFace }) {
         )}
       </section>
 
+      <CurrentCheck />
       {selectedFaceIndex === null ? <AllFaces /> : <OneFace key={selectedFaceIndex} faceIndex={selectedFaceIndex} />}
     </>
   )
+}
+
+/** Warns while you style the die, not only once you export it */
+function CurrentCheck() {
+  const die = useDiceStore()
+  const fields = ['diceType', 'diceShape', ...DESIGN_FIELDS].map(k => [k, die[k]])
+  return <PrintCheck dice={[Object.fromEntries(fields)]} quietWhenFine />
 }
 
 /** Says when numbers are smaller than their size setting, and why */

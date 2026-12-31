@@ -31,6 +31,7 @@ A browser-based tool for designing and exporting 3D-printable dice. Customize ea
 - **Settings that work** — save support or case settings as your defaults, and note how each print went
 - **Z stretch compensation** — an advanced export setting for printers that print slightly too tall (0% by default)
 - **Dice case** — a case for the whole set, to print on an FDM printer without supports, with a fitted pocket and finger room for each die. Its lid prints in place, hinge and clip included, or can be left off, and closed cases stack, with a ridge that presses into the lid and fits a groove under the next case; a small test piece helps find the hinge gap and ridge fit that suit your printer. It can have a name and a logo on the lid, each sized and placed as you like, and labels in the pockets
+- **Matching cases** — set the outside size of a case, so that new ones match and stack with those you have, even if the dice differ slightly
 - **Case for dice you already have** — choose the dice, enter their measurements and print a case that fits, without designing a set
 - **Matching blanks** — export a smaller, plain die to cast inside the finished one, set in by the engraving depth plus an extra 0.5 mm (adjustable)
 - **STL export** — binary STL download at the size you specify

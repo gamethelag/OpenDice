@@ -11,7 +11,7 @@ import { buildTextShape } from '../src/modeling/TextEmbosser.js'
 import { buildEngravings, applyEngravings, applyEngravingsSealed, withDecoration } from '../src/modeling/engraving.js'
 import { BORDER_STYLES, borderStrips, isOrnate, insideRadius } from '../src/geometry/faceBorders.js'
 import { writeSTL, toMesh, openEdges } from '../src/export/writeSTL.js'
-import { BED, planCase, planHingeTest, buildCase } from '../src/modeling/diceCase.js'
+import { BED, planCase, closedSize, planHingeTest, buildCase } from '../src/modeling/diceCase.js'
 import { startHistory, undo, redo, endStep, useHistory } from '../src/state/history.js'
 import { makeBackup } from '../src/state/libraryFile.js'
 import { arrangeOnPlates, layoutPlates } from '../src/export/plate.js'
@@ -1113,6 +1113,55 @@ export function checkResinUse(font) {
     const off = (used.die + used.supports) / (measureVolume(whole) / 1000) - 1
     if (Math.abs(off) > 0.05) problems.push(`${type}: ${(off * 100).toFixed(1)}% out`)
   }
+  return problems
+}
+
+/** Cases made to a chosen size, to match one that is already printed */
+export function checkCaseSize(font) {
+  const problems = []
+  const get = useDiceStore.getState
+  const make = (dice, size) => {
+    useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null })
+    get().createSet({ name: 'Sized', dice })
+    if (size) get().styleAllFaces({ depth: 0.6 }, { wholeSet: true })
+    get().setCaseSize(size)
+    return getSetDice(get())
+  }
+  const settings = () => ({ ...get().caseSettings, labels: true })
+  const three = [['d6', null], ['d12', null], ['d20', null]]
+  const first = planCase(make(three), settings())
+  const [w, d, h] = closedSize(first)
+  if (first.least) problems.push('says dice don\'t fit without a size')
+  // The size stays, whatever is in it: a little larger or smaller, for other dice, and with much room to spare
+  const asked = [w + 0.7, d + 0.4, h + 0.6]
+  for (const [name, dice, size] of [['the same dice', three, asked], ['smaller dice', [['d4', null], ['d6', null]], asked], ['one die', [['d6', null]], asked], ['plenty of room', three, [w + 25, d + 18, h + 9]]]) {
+    const need = (ok, message) => { if (!ok) problems.push(`${name}: ${message}`) }
+    const set = make(dice, size)
+    const plan = planCase(set, settings())
+    need(!plan.least && closedSize(plan).every((v, k) => Math.abs(v - size[k]) < 1e-6), `the case is ${closedSize(plan).map(v => v.toFixed(2))}, not ${size.map(v => v.toFixed(2))}`)
+    const parts = buildCase(plan, [font])
+    need(!openEdges(toMesh(parts.tray).triangles), 'has open edges')
+    const solids = plan.dice.map((x, i) => geom3.create(geom3.toPolygons(buildDieSolid({ ...set[i], pose: null })).map(p => poly3.create(poly3.toPoints(p).map(x.place)))))
+    solids.forEach((s, i) => {
+      const clash = up => measureVolume(jscad.booleans.intersect(jscad.transforms.translate([0, up, 0], s), parts.tray))
+      need(clash(0.05) < 0.01 && clash(4) < 0.01 && clash(-0.05) > 0, `${set[i].diceType} does not sit in its pocket`)
+    })
+    // Swings, shuts, holds the dice and stacks as any other does
+    checkLid(plan, parts, solids, need)
+  }
+  // Too small: it says so, gives what they need, and that is then enough
+  const tight = planCase(make(three, [w - 3, d, h]), settings())
+  if (!tight.least || closedSize(tight).some((v, k) => v < tight.least[k] - 1e-6)) problems.push('does not say that dice don\'t fit')
+  const enough = planCase(make(three, tight.least), settings())
+  if (enough.least) problems.push('the size it says they need is not enough')
+  if (!planCase(make(three, [w, d, h - 1]), settings()).least) problems.push('misses that a case is too low')
+  // Without a lid too
+  const open = planCase(make(three, [90, 80, 20]), { ...settings(), lid: false })
+  if (open.least || closedSize(open).join() !== '90,80,20') problems.push('without a lid it is another size')
+  // It is kept for the next set, and in print notes and defaults
+  get().createSet({ name: 'Next', dice: [['d8', null]] })
+  if (!get().caseSettings.sized) problems.push('the next set forgets the size')
+  get().setCaseSize(null)
   return problems
 }
 

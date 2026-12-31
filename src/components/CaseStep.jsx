@@ -1,13 +1,14 @@
 import { useMemo, useRef, useState } from 'react'
 import { useDiceStore } from '../state/useDiceStore.js'
 import { getSetDice, suggestSetName, mostUsedFont } from '../state/setDice.js'
-import { planCase, planHingeTest, BED } from '../modeling/diceCase.js'
+import { planCase, planHingeTest, closedSize, BED } from '../modeling/diceCase.js'
 import { dieName } from '../geometry/dieInfo.js'
 import { RangeRow, CommitNumberInput } from './RangeRow.jsx'
 import { ringSize } from '../modeling/caseRing.js'
 import { FontPicker } from './FontPicker.jsx'
 import { PrintNotes } from './PrintNotes.jsx'
 import { Switch } from './Switch.jsx'
+import { CaseSize } from './CaseSize.jsx'
 import { GT_LOGO } from '../gtLogo.js'
 import { AddDie } from './AddDie.jsx'
 
@@ -24,7 +25,8 @@ export function CaseStep({ onExportCase, isBuilding, isExporting, exportResult }
   const setLidClosed = useDiceStore(s => s.setLidClosed)
   const design = JSON.stringify(dice)
   const plan = useMemo(() => planCase(JSON.parse(design), settings), [design, settings])
-  const [width, height, depth] = plan.size.map(Math.ceil)
+  // To a tenth, so that another case can be made to match
+  const closedText = closedSize(plan).map(v => +v.toFixed(1))
   const sizeName = ([w, h, d]) => `${[w, d, settings.lid ? 2 * h : h].map(Math.ceil).join('x')}mm` // closed
   const [ringWidth, , ringDepth] = ringSize(plan.size, settings.ridgeSqueeze).map(Math.ceil)
   const ring = `${ringWidth}x${ringDepth}mm`
@@ -66,6 +68,10 @@ export function CaseStep({ onExportCase, isBuilding, isExporting, exportResult }
       </section>
 
       <section className="panel-section support-group">
+        <CaseSize plan={plan} />
+      </section>
+
+      <section className="panel-section support-group">
         <Switch checked={settings.labels} label="Label the pockets" onChange={v => setCaseSetting('labels', v)} />
         {settings.labels && <p className="quiet">Each pocket says which die goes in it, at the bottom or, if it has no flat bottom, beside it. Small ones have only the number.</p>}
         {settings.lid && (
@@ -80,11 +86,11 @@ export function CaseStep({ onExportCase, isBuilding, isExporting, exportResult }
 
       <section className="panel-section support-group">
         <dl className="summary">
-          <dt>{settings.lid ? 'Size, closed' : 'Size'}</dt><dd>{width} × {depth} × {settings.lid ? 2 * height : height} mm</dd>
+          <dt>{settings.lid ? 'Size, closed' : 'Size'}</dt><dd>{closedText.join(' × ')} mm</dd>
           {settings.lid && <><dt>Room to print</dt><dd>{printWidth} × {printDepth} mm</dd></>}
         </dl>
         {Math.max(printWidth, printDepth) > BED && <p className="quiet">This is too big for a {BED} × {BED} mm printer bed.</p>}
-        <button className="btn btn-primary btn-large" onClick={() => onExportCase(`${name}, case ${sizeName(plan.size)}.stl`)} disabled={busy}>
+        <button className="btn btn-primary btn-large" onClick={() => onExportCase(`${name}, case ${closedText.join('x')}mm.stl`)} disabled={busy}>
           {isExporting ? 'Exporting…' : 'Export case'}
         </button>
         {settings.lid && <button className="btn btn-large" onClick={() => onExportCase(`case test, hinge ${settings.hingeGap}${settings.stackable ? `, ridge ${settings.ridgeSqueeze}` : ''}, ${sizeName(planHingeTest(settings).size)}.stl`, 'test')} disabled={busy}>Export fit test piece</button>}

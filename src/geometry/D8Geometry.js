@@ -1,4 +1,4 @@
-import { sub3, normalize3, cross3, dot3, scale3 } from './vectorMath.js'
+import { sub3, normalize3, cross3, dot3 } from './vectorMath.js'
 
 // Standard D8: opposite faces sum to 9.
 // Upper faces clockwise from above: 1→3→5→7 (faces 0,1,2,3).

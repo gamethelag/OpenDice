@@ -31,6 +31,12 @@ export class FacePicker {
     return { faceIndex, point: [hit.point.x, hit.point.y, hit.point.z], u, v }
   }
 
+  /** Where a point is on the die: { faceIndex, u, v } */
+  locate(point) {
+    const faceIndex = this._identifyFace(point)
+    return { faceIndex, ...this._computeUV(point, faceIndex) }
+  }
+
   _identifyFace(worldPoint) {
     if (!this.faces) return -1
     let bestIdx = -1

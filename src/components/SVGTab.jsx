@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import { useDiceStore } from '../state/useDiceStore.js'
 import { RangeRow } from './RangeRow.jsx'
+import { Segmented } from './Segmented.jsx'
 
 export function SVGTab({ faceIndex }) {
   const face = useDiceStore(s => s.faces[faceIndex])
@@ -29,7 +30,7 @@ export function SVGTab({ faceIndex }) {
         onDragOver={e => e.preventDefault()}
         onClick={() => fileInputRef.current?.click()}
       >
-        Drop .svg here or click to browse
+        Drop an SVG file here, or click to choose one
         <input
           ref={fileInputRef}
           type="file"
@@ -71,28 +72,17 @@ function SVGEntry({ entry, onUpdate, onRemove }) {
 
       <RangeRow label="Scale" min={0.05} max={2} step={0.05} value={entry.scale}
         onChange={v => onUpdate({ scale: v })} />
-      <RangeRow label="X offset" min={-1} max={1} step={0.05} value={entry.x}
+      <RangeRow label="Left / right" min={-1} max={1} step={0.05} value={entry.x}
         onChange={v => onUpdate({ x: v })} />
-      <RangeRow label="Y offset" min={-1} max={1} step={0.05} value={entry.y}
+      <RangeRow label="Down / up" min={-1} max={1} step={0.05} value={entry.y}
         onChange={v => onUpdate({ y: v })} />
       <RangeRow label="Rotation" unit="°" min={-180} max={180} step={1} value={entry.rot}
         onChange={v => onUpdate({ rot: v })} />
       <RangeRow label="Depth" unit="mm" min={0.1} max={3} step={0.05} value={entry.depth}
         onChange={v => onUpdate({ depth: v })} />
 
-      <div className="entry-row mode-row">
-        <label className="sub-label">Mode</label>
-        <div className="mode-toggle">
-          <button
-            className={entry.mode === 'cut' ? 'active' : ''}
-            onClick={() => onUpdate({ mode: 'cut' })}
-          >Cut</button>
-          <button
-            className={entry.mode === 'emboss' ? 'active' : ''}
-            onClick={() => onUpdate({ mode: 'emboss' })}
-          >Emboss</button>
-        </div>
-      </div>
+      <Segmented label="Finish" value={entry.mode || 'cut'} onChange={mode => onUpdate({ mode })}
+        options={[{ value: 'cut', label: 'Engraved' }, { value: 'emboss', label: 'Raised' }]} />
     </div>
   )
 }

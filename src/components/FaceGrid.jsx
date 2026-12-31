@@ -43,17 +43,21 @@ export function FaceGrid({ onFocusFace }) {
 
   return (
     <div className="face-grid">
+      <button className={`face-btn face-btn-all${selectedFaceIndex === null ? ' selected' : ''}`}
+        aria-pressed={selectedFaceIndex === null} onClick={() => setSelectedFace(null)}>
+        All faces
+      </button>
       {sorted.map(({ face, fi }) => {
         const textLabel = getFaceLabel(face)
         const svg = face.svgs[0]?.svgData
-        const hasCustomContent = face.svgs.length > 0
 
         return (
           <button
             key={fi}
-            className={`face-btn${selectedFaceIndex === fi ? ' selected' : ''}${hasCustomContent ? ' modified' : ''}`}
+            className={`face-btn${selectedFaceIndex === fi ? ' selected' : ''}${face.custom ? ' modified' : ''}`}
             onClick={() => { setSelectedFace(fi); onFocusFace?.(fi) }}
-            title={textLabel || `Face ${fi}`}
+            aria-pressed={selectedFaceIndex === fi}
+            title={`${textLabel ? `Face ${textLabel}` : 'Blank face'}${face.custom ? ', edited by you' : ''}`}
           >
             {svg ? (
               <img

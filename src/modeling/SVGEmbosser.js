@@ -1,10 +1,9 @@
 import * as jscad from '@jscad/modeling'
 import { svgPathToContours } from '../geometry/svgPathToContours.js'
 import { buildFaceEmbossMatrix } from './embossMatrix.js'
+import { buildPrisms, cleanLoops } from './prism.js'
 
 const { subtract, union } = jscad.booleans
-const { extrudeLinear } = jscad.extrusions
-const { geom2 } = jscad.geometries
 const { transform } = jscad.transforms
 
 function dedupe(pts) {
@@ -24,34 +23,31 @@ function dedupe(pts) {
  * Returns null if the shape cannot be built.
  */
 export function buildSVGShape(face, entry) {
-  const { svgData, scale = 1, x = 0, y = 0, rot = 0, depth = 0.8, mode = 'cut' } = entry
+  const { svgData } = entry
   if (!svgData) return null
+  return buildPathsShape(face, entry, extractSVGPaths(svgData), getSVGViewBox(svgData))
+}
 
-  const paths = extractSVGPaths(svgData)
+/** The same from the `d` of each path and the view box, [x, y, width, height] or null */
+export function buildPathsShape(face, { scale = 1, x = 0, y = 0, rot = 0, depth = 0.8, mode = 'cut' }, paths, viewBox) {
   if (!paths.length) return null
-
-  const viewBox = getSVGViewBox(svgData)
-  const svgWidth  = viewBox ? viewBox[2] : 100
-  const svgHeight = viewBox ? viewBox[3] : 100
+  // As large as fits in a square, in proportion, as browsers draw it
+  const [left, top, width, height] = viewBox ?? [0, 0, 100, 100]
+  const across = Math.max(width, height)
 
   const r = face.faceRadius
-  const normalizeX = (px) => (px / svgWidth - 0.5) * scale * r * 2
-  const normalizeY = (py) => -(py / svgHeight - 0.5) * scale * r * 2
+  const normalizeX = (px) => ((px - left - width / 2) / across) * scale * r * 2
+  const normalizeY = (py) => -((py - top - height / 2) / across) * scale * r * 2
 
   const shapes = []
   for (const d of paths) {
-    const contours = svgPathToContours(d)
-    for (const contour of contours) {
-      const pts = contour.points.map(([px, py]) => [normalizeX(px), normalizeY(py)])
-      if (pts.length < 3) continue
-      const cleaned = dedupe(pts)
-      if (cleaned.length < 3) continue
-      try {
-        const g2 = geom2.fromPoints(cleaned)
-        const extruded = extrudeLinear({ height: depth + 0.2 }, g2)
-        shapes.push(extruded)
-      } catch { /* skip malformed contour */ }
-    }
+    try {
+      const outlines = svgPathToContours(d).filter(c => c.points.length >= 3)
+        .map(c => dedupe(c.points.map(([px, py]) => [normalizeX(px), normalizeY(py)]))).filter(l => l.length >= 3)
+      // Whichever way round a path is drawn, and with its holes left open
+      const loops = cleanLoops(outlines)
+      if (loops.length) shapes.push(...buildPrisms(loops, depth + 0.2))
+    } catch { /* skip malformed path */ }
   }
 
   if (!shapes.length) return null

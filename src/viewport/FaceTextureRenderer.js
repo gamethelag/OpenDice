@@ -1,3 +1,5 @@
+import { borderStrips, stripLoops } from '../geometry/faceBorders.js'
+
 const SIZE = 512
 
 export async function renderFaceCanvas(face, content, fonts, dieColor = '#FF8826') {
@@ -24,7 +26,22 @@ export async function renderFaceCanvas(face, content, fonts, dieColor = '#FF8826
     await drawSVGEntry(ctx, cx, cy, mmToPx, face.faceRadius, entry)
   }
 
+  drawBorder(ctx, cx, cy, mmToPx, face, content.border, '#000000')
+
   return canvas
+}
+
+function drawBorder(ctx, cx, cy, mmToPx, face, border, fill) {
+  if (!border) return
+  ctx.fillStyle = fill
+  for (const strip of borderStrips(face, border)) {
+    ctx.beginPath()
+    for (const loop of stripLoops(strip)) {
+      loop.forEach(([u, v], i) => ctx[i ? 'lineTo' : 'moveTo'](cx + u * mmToPx, cy - v * mmToPx))
+      ctx.closePath()
+    }
+    ctx.fill()
+  }
 }
 
 async function drawTextEntry(ctx, cx, cy, mmToPx, faceRadius, entry, fonts) {
@@ -144,6 +161,12 @@ export async function renderBumpCanvas(face, content, fonts) {
   for (const entry of (content.svgs || [])) {
     if (!entry.svgData) continue
     await drawSVGBump(ctx, cx, cy, mmToPx, face.faceRadius, entry)
+  }
+
+  if (content.border) {
+    const { depth, mode } = content.border
+    const grey = Math.round(mode === 'emboss' ? Math.min(255, 128 + depth * 60) : Math.max(0, 255 - depth * 120))
+    drawBorder(ctx, cx, cy, mmToPx, face, content.border, `rgb(${grey},${grey},${grey})`)
   }
 
   return canvas

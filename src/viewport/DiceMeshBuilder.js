@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import * as jscad from '@jscad/modeling'
+import { toMesh } from '../export/writeSTL.js'
 
 const { geom3, poly3 } = jscad.geometries
 
@@ -23,6 +24,49 @@ export function buildSimpleThreeGeometry(jscadGeom) {
   geo.setAttribute('normal',   new THREE.Float32BufferAttribute(norm, 3))
   geo.computeBoundingSphere()
   return geo
+}
+
+/**
+ * The edges of a solid where it bends by more than this angle. Cuts divide flat
+ * faces into pieces whose corners don't meet, which would show as lines across them.
+ */
+export function outlineOf(solid, degrees) {
+  const { points, triangles } = toMesh(solid)
+  const sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]]
+  const facing = [], sides = new Map(), longest = []
+  triangles.forEach((ids, t) => {
+    const [a, b, c] = ids.map(id => points[id])
+    const [u, v] = [sub(b, a), sub(c, a)]
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    const lengths = [Math.hypot(...u), Math.hypot(...sub(c, b)), Math.hypot(...v)]
+    const area = Math.hypot(...n), long = Math.max(...lengths)
+    ids.forEach((id, i) => {
+      const other = ids[(i + 1) % 3], key = id < other ? `${id},${other}` : `${other},${id}`
+      if (sides.has(key)) sides.get(key).push(t)
+      else sides.set(key, [t])
+      if (lengths[i] === long) longest[t] = key
+    })
+    // Which way a sliver faces means nothing
+    facing.push(area / long > 0.01 ? n.map(x => x / area) : null)
+  })
+  // so it goes with the triangle along its longest side
+  let left = facing.flatMap((n, t) => (n ? [] : [t]))
+  for (let before = Infinity; left.length < before;) {
+    before = left.length
+    left = left.filter(t => {
+      const next = sides.get(longest[t]).find(o => facing[o])
+      if (next === undefined) return true
+      facing[t] = facing[next]
+      return false
+    })
+  }
+  const flat = Math.cos(degrees * Math.PI / 180)
+  const lines = []
+  for (const [key, around] of sides) {
+    const [first, ...rest] = around.map(t => facing[t]).filter(Boolean)
+    if (rest.some(n => n[0] * first[0] + n[1] * first[1] + n[2] * first[2] < flat)) lines.push(...key.split(',').flatMap(id => points[id]))
+  }
+  return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(lines, 3))
 }
 
 export function jscadToThreeGeometry(jscadGeom, faceDescriptors) {

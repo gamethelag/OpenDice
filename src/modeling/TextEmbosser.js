@@ -1,10 +1,14 @@
 import * as jscad from '@jscad/modeling'
 import { buildFaceEmbossMatrix } from './embossMatrix.js'
+import { buildPrisms, cleanLoops } from './prism.js'
 
 const { subtract, union } = jscad.booleans
 const { extrudeLinear } = jscad.extrusions
 const { geom2 } = jscad.geometries
 const { transform } = jscad.transforms
+const { vec3 } = jscad.maths
+
+const CORNER_CLEARANCE = 0.35 // from a corner's outline to the middle of its support (mm)
 
 function dedupe(pts) {
   const out = [pts[0]]
@@ -96,6 +100,66 @@ function opentypePathToContours(path) {
   return contours.map(points => ({ points, closed: true }))
 }
 
+/** The outlines of a text entry, centred, with Y upwards */
+export function textLoops({ text, size = 8 }, font) {
+  const path = font.getPath(text, 0, 0, size)
+  if (!path.commands?.length) return { loops: [] }
+  const bbox = path.getBoundingBox()
+  const cx = (bbox.x1 + bbox.x2) / 2
+  const cy = (bbox.y1 + bbox.y2) / 2
+  const contours = opentypePathToContours(path)
+  if (!contours.length) return { loops: [] }
+  return { bbox, cx, cy, loops: cleanLoops(contours.map(({ points }) => dedupe(points.map(([px, py]) => [px - cx, -(py - cy)])))) }
+}
+
+const SHARP = 35 * Math.PI / 180 // an outline that turns more than this has a corner
+
+/**
+ * Where to hold the main corners of a text entry: beside each corner of an
+ * engraving, on the plain face, or just inside each corner of raised text.
+ * Round outlines are held at their top, bottom and sides instead.
+ *
+ * @returns {number[][]} points on the face
+ */
+export function textCorners(face, entry, fontObj) {
+  if (!entry.text || !fontObj?.font) return []
+  const { loops } = textLoops(entry, fontObj.font)
+  const raised = entry.mode === 'emboss'
+  const inText = ([x, y]) => loops.reduce((inside, loop) => loop.reduce((is, [ax, ay], i) => {
+    const [bx, by] = loop[(i + 1) % loop.length]
+    return (ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax ? !is : is
+  }, inside), false)
+  const unit = ([x, y]) => { const l = Math.hypot(x, y) || 1; return [x / l, y / l] }
+  const found = []
+  /** Step off the outline, to whichever side the support belongs on */
+  const hold = (p, dir, clear) => {
+    // Nearer, if the stroke is too thin for the usual distance
+    for (const way of [clear, -CORNER_CLEARANCE, clear / 2, -CORNER_CLEARANCE / 2]) {
+      const q = [p[0] + dir[0] * way, p[1] + dir[1] * way]
+      if (inText(q) === raised) { found.push(q); return }
+    }
+  }
+  for (const loop of loops) {
+    const corners = loop.flatMap((p, i) => {
+      const a = unit([loop.at(i - 1)[0] - p[0], loop.at(i - 1)[1] - p[1]])
+      const next = loop[(i + 1) % loop.length]
+      const b = unit([next[0] - p[0], next[1] - p[1]])
+      const angle = Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1])))
+      return Math.PI - angle > SHARP ? [{ p, dir: unit([a[0] + b[0], a[1] + b[1]]), clear: Math.min(1, CORNER_CLEARANCE / Math.sin(angle / 2)) }] : []
+    })
+    corners.forEach(({ p, dir, clear }) => hold(p, dir, clear))
+    if (corners.length < 3) {
+      for (const way of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const far = loop.reduce((best, p) => (p[0] * way[0] + p[1] * way[1] > best[0] * way[0] + best[1] * way[1] ? p : best))
+        hold(far, way, CORNER_CLEARANCE)
+      }
+    }
+  }
+  const { x = 0, y = 0, rot = 0 } = entry
+  const m = buildFaceEmbossMatrix(face, x * face.faceRadius, y * face.faceRadius, rot, 0)
+  return found.map(([u, v]) => vec3.transform([], [u, v, 0], m))
+}
+
 /**
  * Build the 3D extrusion shape for a text entry positioned on a die face.
  * Returns the world-space JSCAD solid (not yet subtracted/unioned with the die).
@@ -104,88 +168,15 @@ function opentypePathToContours(path) {
 export function buildTextShape(face, entry, fontObj) {
   if (!fontObj?.font) return null
 
-  const { text, size = 8, x = 0, y = 0, rot = 0, depth = 0.8, mode = 'cut' } = entry
+  const { x = 0, y = 0, rot = 0, depth = 0.8, mode = 'cut' } = entry
+  // Raised text is rooted slightly inside the face; engraved text is cut from slightly outside it
+  const height = depth + (mode === 'emboss' ? 0.05 : 0.1)
   const font = fontObj.font
 
-  const path = font.getPath(text, 0, 0, size)
-  if (!path.commands?.length) return null
-
-  const contours = opentypePathToContours(path)
-  if (!contours.length) return null
-
-  const bbox = path.getBoundingBox()
-  const cx = (bbox.x1 + bbox.x2) / 2
-  const cy = (bbox.y1 + bbox.y2) / 2
-
-  // Determine winding convention from geometry, not font metadata.
-  // The contour with the largest absolute area must be an outer shape (no glyph starts
-  // with a hole). Its sign after Y-flip tells us the convention for this font:
-  //   area < 0  →  TTF-style (CW outer in screen space)
-  //   area > 0  →  CFF-style (CCW outer in screen space)
-  // This avoids relying on font.outlinesFormat or tables which can be absent/wrong.
-
-  // First pass: compute signed areas for all contours and find the largest.
-  const contourData = []
-  for (const contour of contours) {
-    if (contour.points.length < 3) continue
-    const pts = contour.points.map(([px, py]) => [px - cx, -(py - cy)])
-    const cleaned = dedupe(pts)
-    if (cleaned.length < 3) continue
-    let area = 0
-    for (let i = 0; i < cleaned.length; i++) {
-      const [x0, y0] = cleaned[i]
-      const [x1, y1] = cleaned[(i + 1) % cleaned.length]
-      area += x0 * y1 - x1 * y0
-    }
-    contourData.push({ cleaned, area })
-  }
-
-  if (!contourData.length) return null
-
-  // The largest absolute area belongs to an outer contour — its sign is the outer sign.
-  const outerSign = Math.sign(
-    contourData.reduce((best, c) => Math.abs(c.area) > Math.abs(best.area) ? c : best).area
-  )
-
-  const outerShapes = []
-  const holeShapes = []
-
-  for (const { cleaned, area } of contourData) {
-    const isOuter = Math.sign(area) === outerSign
-    // geom2.fromPoints requires CCW winding. After Y-flip:
-    //   TTF outer → CW (area < 0) → reverse to CCW
-    //   TTF hole  → CCW (area > 0) → keep
-    //   CFF outer → CCW (area > 0) → keep   ← reversing here was the bug
-    //   CFF hole  → CW  (area < 0) → reverse to CCW
-    // So always normalize to CCW based on sign of area, independently of outer/hole.
-    const finalPts = area > 0 ? cleaned : [...cleaned].reverse()
-    try {
-      const g2 = geom2.fromPoints(finalPts)
-      const ext = extrudeLinear({ height: depth + 0.2 }, g2)
-      if (isOuter) outerShapes.push(ext)
-      else holeShapes.push(ext)
-    } catch (e) {
-      console.warn('TextEmbosser: extrude failed:', e.message)
-    }
-  }
-
-  if (!outerShapes.length) return null
-
-  let embossShape
-  try {
-    // Union all outer shapes, then subtract holes
-    embossShape = outerShapes.length === 1 ? outerShapes[0] : outerShapes.reduce((acc, s) => {
-      try { return union(acc, s) } catch { return acc }
-    })
-    for (const hole of holeShapes) {
-      try { embossShape = subtract(embossShape, hole) } catch (e) {
-        console.warn('TextEmbosser: hole subtract failed:', e.message)
-      }
-    }
-  } catch (e) {
-    console.warn('TextEmbosser: shape assembly failed:', e.message)
-    return null
-  }
+  const { bbox, cx, cy, loops } = textLoops(entry, font)
+  if (!loops.length) return null
+  // Letters are usually separate; in some fonts they overlap
+  let embossShape = buildPrisms(loops, height).reduce((acc, s) => union(acc, s))
 
   // Build decorator shape in the same 2D coordinate space (after Y-flip, centered)
   const decorator = entry.decorator || 'none'
@@ -213,7 +204,7 @@ export function buildTextShape(face, entry, fontObj) {
         // CCW rectangle (Y-up): bottom-left → bottom-right → top-right → top-left
         const pts = [[ulX0, ulY0], [ulX1, ulY0], [ulX1, ulY1], [ulX0, ulY1]]
         const g2 = geom2.fromPoints(pts)
-        decShape = extrudeLinear({ height: depth + 0.2 }, g2)
+        decShape = extrudeLinear({ height }, g2)
       } else if (decorator === 'dot') {
         const r2 = Math.max(0.3, textH * 0.08) * decoratorSize
         const dotX = (x2 - cx) + r2 * 2 + decoratorX
@@ -224,7 +215,7 @@ export function buildTextShape(face, entry, fontObj) {
           return [dotX + Math.cos(a) * r2, dotY + Math.sin(a) * r2]
         })
         const g2 = geom2.fromPoints(pts)
-        decShape = extrudeLinear({ height: depth + 0.2 }, g2)
+        decShape = extrudeLinear({ height }, g2)
       }
       if (decShape) embossShape = union(embossShape, decShape)
     } catch (e) {
@@ -234,7 +225,7 @@ export function buildTextShape(face, entry, fontObj) {
 
   const r = face.faceRadius
   const outward = mode === 'emboss'
-  const pushBack = outward ? -0.05 : -(depth + 0.1)
+  const pushBack = outward ? -0.05 : -depth
   const m = buildFaceEmbossMatrix(face, x * r, y * r, rot, pushBack)
   return transform(m, embossShape)
 }

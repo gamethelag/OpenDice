@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 
-function CommitNumberInput({ min, max, step, value, onChange }) {
+/** A number that is only taken once you finish typing it */
+export function CommitNumberInput({ label, min, max, step, value, onChange }) {
   const [draft, setDraft] = useState(String(value))
 
   // Keep draft in sync when external value changes (e.g. linked sliders)
@@ -8,13 +9,15 @@ function CommitNumberInput({ min, max, step, value, onChange }) {
 
   const commit = (raw) => {
     const v = parseFloat(raw)
-    if (!isNaN(v)) onChange(Math.min(max, Math.max(min, v)))
+    const next = Math.min(max, Math.max(min, v))
+    if (!isNaN(v) && next !== value) onChange(next)
     else setDraft(String(value)) // revert if unparseable
   }
 
   return (
     <input
       type="number"
+      aria-label={label}
       min={min}
       max={max}
       step={step}
@@ -27,20 +30,20 @@ function CommitNumberInput({ min, max, step, value, onChange }) {
 }
 
 export function RangeRow({ label, min, max, step, value, onChange, unit = '' }) {
+  const name = `${label}${unit ? ` (${unit})` : ''}`
   return (
     <div className="range-row">
-      <label className="range-label">{label}{unit ? ` (${unit})` : ''}</label>
-      <div className="range-inputs">
-        <input
-          type="range"
-          min={min}
-          max={max}
-          step={step}
-          value={value}
-          onChange={e => onChange(parseFloat(e.target.value))}
-        />
-        <CommitNumberInput min={min} max={max} step={step} value={value} onChange={onChange} />
-      </div>
+      <span className="field-label" aria-hidden="true">{name}</span>
+      <CommitNumberInput label={name} min={min} max={max} step={step} value={value} onChange={onChange} />
+      <input
+        type="range"
+        aria-label={name}
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={e => onChange(parseFloat(e.target.value))}
+      />
     </div>
   )
 }

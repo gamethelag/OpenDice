@@ -7,7 +7,7 @@ export const D6_NUMBERS = [1, 6, 2, 5, 3, 4]
 // Hamiltonian path through face adjacency graph: face0→face2→face1→face4→face3→face5
 export const D6_SPINDOWN = [1, 3, 2, 5, 4, 6]
 
-// 8 cube vertices: (±h, ±h, ±h) where h = sizeInMM / 2
+// 8 cube vertices, before tilting: (±h, ±h, ±h) where h = sizeInMM / 2
 // v0=(-,-,-) v1=(+,-,-) v2=(+,+,-) v3=(-,+,-)
 // v4=(-,-,+) v5=(+,-,+) v6=(+,+,+) v7=(-,+,+)
 export const D6_FACE_INDICES = [
@@ -19,7 +19,20 @@ export const D6_FACE_INDICES = [
   [0, 4, 7, 3],  // -X left   → 4
 ]
 
+// The die stands on a corner: this turns v0 straight down and keeps the front
+// face (2) facing the viewer. Rows are the new X, Y and Z axes.
+const TILT = [
+  [1 / Math.SQRT2, -1 / Math.SQRT2, 0],
+  [1 / Math.sqrt(3), 1 / Math.sqrt(3), 1 / Math.sqrt(3)],
+  [-1 / Math.sqrt(6), -1 / Math.sqrt(6), 2 / Math.sqrt(6)],
+]
+const tilt = p => TILT.map(row => dot3(row, p))
+
 export function getD6Vertices(sizeInMM) {
+  return getFlatVertices(sizeInMM).map(tilt)
+}
+
+function getFlatVertices(sizeInMM) {
   const h = sizeInMM / 2
   return [
     [-h, -h, -h], // 0
@@ -86,10 +99,14 @@ function computeQuadFaceMeta(vertices) {
 }
 
 export function computeD6FaceDescriptors(sizeInMM) {
-  const verts = getD6Vertices(sizeInMM)
+  // Work out each face lying flat, then turn it, so numbers line up with the edges
+  const verts = getFlatVertices(sizeInMM)
   return D6_FACE_INDICES.map((fi, i) => {
     const vertices = fi.map(idx => verts[idx])
-    const meta = computeQuadFaceMeta(vertices)
-    return { index: i, number: D6_NUMBERS[i], vertices, ...meta }
+    const { center, normal, uBasis, vBasis, faceRadius } = computeQuadFaceMeta(vertices)
+    return {
+      index: i, number: D6_NUMBERS[i], vertices: vertices.map(tilt), faceRadius,
+      center: tilt(center), normal: tilt(normal), uBasis: tilt(uBasis), vBasis: tilt(vBasis),
+    }
   })
 }

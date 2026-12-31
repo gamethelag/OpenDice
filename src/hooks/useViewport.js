@@ -1,7 +1,7 @@
 import { useRef, useEffect, useCallback } from 'react'
 import { ThreeScene } from '../viewport/ThreeScene.js'
 
-export function useViewport({ faceDescriptors, classificationDescriptors, onFaceClick, onPinPlace, pinMode }) {
+export function useViewport({ faceDescriptors, allFaces, classificationDescriptors, onFaceClick, onPinPlace, pinMode }) {
   const canvasRef = useRef(null)
   const sceneRef = useRef(null)
   const pinModeRef = useRef(false)
@@ -20,8 +20,8 @@ export function useViewport({ faceDescriptors, classificationDescriptors, onFace
   // Re-initialize die when face descriptors change (size change)
   useEffect(() => {
     if (!sceneRef.current || !faceDescriptors?.length) return
-    sceneRef.current.setDie(faceDescriptors, classificationDescriptors)
-  }, [faceDescriptors, classificationDescriptors])
+    sceneRef.current.setDie(faceDescriptors, classificationDescriptors, allFaces)
+  }, [faceDescriptors, classificationDescriptors, allFaces])
 
   // Keep pin mode ref in sync so the click callback can read it without re-registering
   useEffect(() => { pinModeRef.current = pinMode }, [pinMode])
@@ -34,12 +34,12 @@ export function useViewport({ faceDescriptors, classificationDescriptors, onFace
         onPinPlace?.(fi, u, v)
         return false  // signal to ThreeScene: suppress camera focus
       }
-      onFaceClick(fi)
+      return onFaceClick(fi)
     })
   }, [onFaceClick, onPinPlace])
 
-  const updateSolidMesh = useCallback((jscadGeom, supportGeom = null) => {
-    sceneRef.current?.updateSolidMesh(jscadGeom, supportGeom)
+  const updateSolidMesh = useCallback((jscadGeom, supports) => {
+    sceneRef.current?.updateSolidMesh(jscadGeom, supports)
   }, [])
 
   const updateFaceTextures = useCallback((fi, colorCanvas, bumpCanvas) => {
@@ -52,6 +52,10 @@ export function useViewport({ faceDescriptors, classificationDescriptors, onFace
 
   const focusFace = useCallback((face) => {
     sceneRef.current?.focusFace(face)
+  }, [])
+
+  const releaseFace = useCallback(() => {
+    sceneRef.current?.releaseFace()
   }, [])
 
   const resetView = useCallback(() => {
@@ -78,5 +82,25 @@ export function useViewport({ faceDescriptors, classificationDescriptors, onFace
     sceneRef.current?.setColors(dieColor, engraveColor)
   }, [])
 
-  return { canvasRef, updateSolidMesh, updateFaceTextures, highlightFace, focusFace, resetView, setGridVisible, setAxesVisible, toggleBanana, getThumbnail, setColors }
+  const setFaded = useCallback((faded) => {
+    sceneRef.current?.setFaded(faded)
+  }, [])
+
+  const hideSupports = useCallback((kinds) => {
+    sceneRef.current?.hideSupports(kinds)
+  }, [])
+
+  const setPartPicker = useCallback((faces, onPick) => {
+    sceneRef.current?.setPartPicker(faces, onPick)
+  }, [])
+
+  const setColumnPicker = useCallback((onPick) => {
+    sceneRef.current?.setColumnPicker(onPick)
+  }, [])
+
+  const showCase = useCallback((what) => {
+    sceneRef.current?.showCase(what)
+  }, [])
+
+  return { canvasRef, updateSolidMesh, updateFaceTextures, highlightFace, focusFace, releaseFace, resetView, setGridVisible, setAxesVisible, toggleBanana, getThumbnail, setColors, setFaded, hideSupports, setPartPicker, setColumnPicker, showCase }
 }

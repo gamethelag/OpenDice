@@ -1,8 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useDiceStore } from '../state/useDiceStore.js'
 import { getSetDice, markFor } from '../state/setDice.js'
-import { buildDieSolid, describeDie } from '../modeling/buildDie.js'
-import { buildEngravings, applyEngravings } from '../modeling/engraving.js'
+import { plainSolids, engraveSolids } from './setSolids.js'
 import { planCase, buildCase } from '../modeling/diceCase.js'
 import { closeLid } from '../modeling/caseLid.js'
 import { buildRing, ringOnLid } from '../modeling/caseRing.js'
@@ -38,24 +37,12 @@ export function useCasePreview({ active, showCase, loadedFonts }) {
       const placeLid = plan.lid && closed ? closeLid(plan.lid, Math.PI) : null
       // The ridge is in place on the closed case, and beside the open one if that is how it prints
       const ridge = placeLid && plan.lid.stackable ? { ring: buildRing(plan.size, plan.ridgeSqueeze), placeRing: ringOnLid(plan.size) } : {}
-      const parts = dice.map((d, i) => {
-        const die = { ...d, pose: null } // how it stands to print makes no difference here
-        const { faceDescriptors, classificationDescriptors } = describeDie(die)
-        const key = JSON.stringify({ ...die, id: null, pinLocations: null })
-        return { key, die, faceDescriptors, classificationDescriptors, place: plan.dice[i].place, solid: engraved.current.get(key) ?? buildDieSolid(die) }
-      })
+      // How they stand to print makes no difference here
+      const parts = plainSolids(dice.map(d => ({ ...d, pose: null })), engraved.current)
+      parts.forEach((part, i) => { part.place = plan.dice[i].place })
       const show = () => showCase({ ...caseParts, ...ridge, placeLid, dice: parts })
       show()
-      let waiting = false
-      for (const part of parts) {
-        if (engraved.current.has(part.key)) { part.solid = engraved.current.get(part.key); continue }
-        await pause(20)
-        if (stopped) return
-        part.solid = applyEngravings(part.solid, buildEngravings(part.faceDescriptors, part.die.faces, loadedFonts))
-        engraved.current.set(part.key, part.solid)
-        waiting = true
-      }
-      if (waiting) show()
+      if (await engraveSolids(parts, engraved.current, loadedFonts, () => stopped)) show()
     }
     run().catch(e => console.error('[case] preview failed:', e))
     return () => { stopped = true }

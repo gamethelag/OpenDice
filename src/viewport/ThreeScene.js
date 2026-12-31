@@ -226,6 +226,7 @@ export class ThreeScene {
     this.canvas.addEventListener('pointermove', e => {
       if (this._partFaces) this._markPart(e.buttons ? null : this._partUnder(e))
       else if (this._onColumn) this._markColumn(e.buttons ? null : this._columnUnder(e))
+      else if (this._case?.userData.onDie) this.canvas.style.cursor = !e.buttons && this._dieUnder(e) >= 0 ? 'pointer' : ''
     }, { signal })
     this.canvas.addEventListener('pointerleave', () => { if (this._partFaces || this._onColumn) this._markPart(null) }, { signal })
 
@@ -351,8 +352,19 @@ export class ThreeScene {
     this.scene.add(this._partMarker)
   }
 
+  /** Which of several dice is at the mouse, or -1 */
+  _dieUnder(event) {
+    const hit = this._rayUnder(event).ray.intersectObjects(this._case.children.filter(o => o.isMesh), false)[0]
+    return hit?.object.userData.die ?? -1
+  }
+
   _handleClick(event) {
-    if (this._case) return
+    if (this._case) {
+      const { onDie } = this._case.userData
+      const die = onDie ? this._dieUnder(event) : -1
+      if (die >= 0) onDie(die)
+      return
+    }
     if (this._partFaces) {
       const part = this._partUnder(event)
       if (part) this._onPart(part)
@@ -375,8 +387,8 @@ export class ThreeScene {
   setColors(dieColorHex, engraveColorHex) {
     this._dieColor = parseInt(dieColorHex.replace('#', ''), 16)
     this._engraveColor = parseInt(engraveColorHex.replace('#', ''), 16)
-    if (this._solidMesh) {
-      const mats = this._solidMesh.material
+    for (const mesh of [this._solidMesh, ...(this._case?.children ?? []).filter(o => o.userData.die !== undefined)]) {
+      const mats = mesh?.material
       if (Array.isArray(mats)) {
         if (mats[0]) mats[0].color.setHex(this._dieColor)
         if (mats[1]) mats[1].color.setHex(this._engraveColor)
@@ -440,7 +452,8 @@ export class ThreeScene {
   }
 
   /** Show a tray with dice in it instead of the die, or null to go back:
-   *  { tray, lid, placeLid, dice: [{ solid, place, classificationDescriptors }] }. The lid may be null, and stays where it is printed without placeLid. */
+   *  { tray, lid, placeLid, dice: [{ solid, place, classificationDescriptors }] }. The lid may be null, and stays where it is printed without placeLid.
+   *  Without a tray the dice stand by themselves, seen from the front, and onDie(index) is called when one is clicked. */
   showCase(what) {
     const before = this._case
     if (!what && !before) return
@@ -465,19 +478,24 @@ export class ThreeScene {
         })), place)
         put(new THREE.LineSegments(outlineOf(solid, 35), new THREE.LineBasicMaterial({ color: 0x23272f })), place)
       }
-      for (const { solid, place, classificationDescriptors } of what.dice) {
+      for (const [i, { solid, place, classificationDescriptors, allFaces }] of what.dice.entries()) {
         const mesh = new THREE.Mesh(jscadToThreeGeometry(solid, classificationDescriptors), [
           new THREE.MeshStandardMaterial({ color: this._dieColor, roughness: 0.4, metalness: 0.35, side: THREE.DoubleSide }),
           new THREE.MeshStandardMaterial({ color: this._engraveColor, roughness: 0.7, metalness: 0, side: THREE.DoubleSide }),
         ])
+        mesh.userData.die = i
         put(mesh, place)
+        if (!what.tray) put(createEdgesMesh(allFaces), place)
       }
       const bounds = new THREE.Box3().setFromObject(group)
       group.userData.size = bounds.getSize(new THREE.Vector3()).length()
+      if (!what.tray) group.userData.front = bounds.getSize(new THREE.Vector3())
+      group.userData.onDie = what.onDie
       bounds.getCenter(group.position).negate() // the view turns about its middle
       this._case = group
       this.scene.add(group)
     }
+    this.canvas.style.cursor = ''
     this._applyCase()
     this._setZoomLimits()
     if (!before || !what) this.resetView() // but keep the angle while its settings change
@@ -673,7 +691,15 @@ export class ThreeScene {
     this._dieSize = size // the distance below already suits this size, so don't scale it again
     this.camera.up.set(0, 1, 0)
     this._syncControlsUp()
-    if (this._case) {
+    if (this._case?.userData.front) {
+      // Just far enough away to see them all, and from higher up if some stand behind others
+      const { x, y, z } = this._case.userData.front
+      const rise = z > 70 ? 0.6 : 0.2
+      const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
+      const beside = this.canvas.clientWidth < 600 ? 1.4 : 1.12 // room for the buttons on small screens
+      const far = z / 2 + Math.max(beside * x / 2 / (half * this.camera.aspect), 1.12 * (y + rise * z) / 2 / half)
+      this.camera.position.set(0, rise, 1).setLength(Math.min(far, this.controls.maxDistance))
+    } else if (this._case) {
       const far = this._case.userData.size * Math.max(1, 1 / this.camera.aspect)
       this.camera.position.set(0, far * 0.95, far * 0.85) // from above, to see into the pockets
     } else this.camera.position.set(0, size * 0.4, size * 1.8)

@@ -260,6 +260,30 @@ function switchDie(state, diceType, diceShape, member = state.activeMember) {
   }
 }
 
+/** Text and other entries get new ids each time, which make no difference */
+const looksOf = value => JSON.stringify(value, (key, v) => (key === 'id' || v === false ? undefined : v))
+
+/** What resetting a step puts back: 'die', 'faces' (or only the selected one) or 'supports' */
+function startOf(state, step) {
+  if (step === 'die') {
+    const { faces: _, ...start } = newDesign(state.diceType, state.diceShape)
+    // Columns placed by hand only move if the die does
+    const { pinLocations, ...rest } = start
+    return Object.keys(rest).some(k => looksOf(rest[k]) !== looksOf(state[k])) ? { ...rest, pinLocations } : {}
+  }
+  if (step === 'supports') {
+    const start = { supportSettings: mergeSettings(USUAL_SUPPORTS, state.defaults.supports), pinLocations: [] }
+    return Object.keys(start).some(k => looksOf(start[k]) !== looksOf(state[k])) ? { ...start, pinMode: false } : {}
+  }
+  const usual = makeDefaultFaces(state.diceType, state.sizeInMM, state.diceShape, state.secondSize)
+  const only = state.selectedFaceIndex
+  const faces = state.faces.map((f, i) => ((only === null || i === only) && looksOf(f) !== looksOf(usual[i]) ? usual[i] : f))
+  return faces.some((f, i) => f !== state.faces[i]) ? { faces } : {}
+}
+
+/** Whether anything in a step differs from how it started */
+export const canReset = (state, step) => Object.keys(startOf(state, step)).length > 0
+
 /** What is saved of a die */
 const savedDie = (die, fonts) => ({
   diceType: die.diceType,
@@ -277,6 +301,7 @@ const openedDesign = (saved, fonts) => ({
 
 export const useDiceStore = create((set) => ({
   showStart: false,   // the "Make a set" screen
+  viewSet: false,     // the view shows the whole set side by side
   dieSet: null,       // { name, members: [{ id, diceType, diceShape }], savedId, owned: whether it is only a case for real dice }
   activeMember: null, // which die of the set is being edited; null = a single die
   designs: {},        // see designKey
@@ -322,6 +347,8 @@ export const useDiceStore = create((set) => ({
     }),
 
   // --- Sets ---
+  setViewSet: (viewSet) => set({ viewSet, ...(viewSet && { selectedFaceIndex: null, pickingLowest: false }) }),
+
   openStart: () => set({ showStart: true, pinMode: false, selectedFaceIndex: null }),
 
   /** dice: [[type, shape]], as in diceSets.js. owned: they are real dice, which only need a case. */
@@ -349,7 +376,7 @@ export const useDiceStore = create((set) => ({
   }),
 
   openSetMember: (id) => set(state => {
-    if (id === state.activeMember) return { showStart: false }
+    if (id === state.activeMember) return { showStart: false, viewSet: false }
     const { diceType, diceShape } = state.dieSet.members.find(m => m.id === id)
     return { ...switchDie(state, diceType, diceShape, id), showStart: false }
   }),
@@ -747,10 +774,8 @@ export const useDiceStore = create((set) => ({
 
   setActiveFontIndex: (i) => set({ activeFontIndex: i }),
 
-  resetFaces: () => set(state => ({
-    faces: makeDefaultFaces(state.diceType, state.sizeInMM, state.diceShape, state.secondSize),
-    selectedFaceIndex: null,
-  })),
+  /** Put a step of the die being edited back to how it started, see startOf */
+  resetStep: (step) => set(state => startOf(state, step)),
 
   blankExtra: 0.5, // how much further in than the engraving a matching blank's faces are (mm)
   setBlankExtra: (blankExtra) => set({ blankExtra }),
@@ -817,3 +842,10 @@ export const useDiceStore = create((set) => ({
     return { faces }
   }),
 }))
+
+// Opening a die or one of its faces, however that is done, shows that die instead of the whole set
+useDiceStore.subscribe((state, before) => {
+  if (state.viewSet && before.viewSet && (state.activeMember !== before.activeMember || state.selectedFaceIndex !== null || state.pickingLowest)) {
+    useDiceStore.setState({ viewSet: false })
+  }
+})

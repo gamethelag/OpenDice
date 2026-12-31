@@ -1,15 +1,15 @@
 import * as jscad from '@jscad/modeling'
 import * as opentype from 'opentype.js'
 import { BUNDLED_FONTS } from '../src/fonts/bundledFonts.js'
-import { useDiceStore } from '../src/state/useDiceStore.js'
-import { getSetDice, markFor, suggestSetName } from '../src/state/setDice.js'
+import { useDiceStore, canReset } from '../src/state/useDiceStore.js'
+import { getSetDice, markFor, suggestSetName, DESIGN_FIELDS } from '../src/state/setDice.js'
 import { DIE_SHAPES, getShape, getShapeNumbers } from '../src/geometry/dieShapes.js'
 import { oppositeFaces, facingAway, volumeOf } from '../src/geometry/convexDie.js'
 import { partsOf, poseTurn } from '../src/geometry/diePose.js'
 import { describeDie, buildDieSolid, buildInnerBlank, sharpFaces } from '../src/modeling/buildDie.js'
 import { buildTextShape } from '../src/modeling/TextEmbosser.js'
 import { buildEngravings, applyEngravings, applyEngravingsSealed, withDecoration } from '../src/modeling/engraving.js'
-import { BORDER_STYLES, borderStrips, isOrnate, insideRadius } from '../src/geometry/faceBorders.js'
+import { BORDER_STYLES, borderStrips, defaultBorder, isOrnate, insideRadius } from '../src/geometry/faceBorders.js'
 import { writeSTL, toMesh, openEdges } from '../src/export/writeSTL.js'
 import { BED, planCase, closedSize, planHingeTest, buildCase } from '../src/modeling/diceCase.js'
 import { startHistory, undo, redo, endStep, useHistory } from '../src/state/history.js'
@@ -24,6 +24,7 @@ import { lidMark } from '../src/modeling/caseMarks.js'
 import { closeLid } from '../src/modeling/caseLid.js'
 import { buildRing, ringSize, ringOnLid, clearOfRing } from '../src/modeling/caseRing.js'
 import { DICE_SETS } from '../src/geometry/diceSets.js'
+import { lineUp } from '../src/geometry/lineUp.js'
 import { buildSupportShapes, unionSupports } from '../src/modeling/supports/buildAllSupports.js'
 import { buildUndersideMap, findIslands } from '../src/modeling/supports/undersideMap.js'
 
@@ -1113,6 +1114,109 @@ export function checkResinUse(font) {
     const off = (used.die + used.supports) / (measureVolume(whole) / 1000) - 1
     if (Math.abs(off) > 0.05) problems.push(`${type}: ${(off * 100).toFixed(1)}% out`)
   }
+  return problems
+}
+
+/** Runes spell their words in full on every die, and can be drawn at any width that fits */
+export function checkRunes() {
+  const problems = []
+  for (const [type, shapes] of Object.entries(DIE_SHAPES)) shapes.forEach((shape, i) => {
+    useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null })
+    useDiceStore.getState().setDiceType(type)
+    if (i) useDiceStore.getState().setDiceShape(shape.id)
+    const [face] = describeDie(useDiceStore.getState()).faceDescriptors
+    const border = defaultBorder(face, 'runic')
+    const runes = borderStrips(face, border).filter(s => s.corner === undefined).length
+    // Seven runes and a dot, with another dot before they start again
+    if (!runes || ![0, 8].includes(runes % 9)) problems.push(`${type} ${shape.id}: ${runes} marks don't spell it in full`)
+    for (let width = 0.8; width <= 4; width += 0.4) for (const inset of [0.5, 1.5]) borderStrips(face, { ...border, width, inset })
+  })
+  return problems
+}
+
+/** Each step resets by itself, only when there is something to reset, and can be undone */
+export function checkResets(font) {
+  const problems = []
+  const need = (ok, message) => { if (!ok) problems.push(message) }
+  const get = useDiceStore.getState
+  const pin = { faceIndex: 0, u: 0, v: 0 }
+  const looks = () => JSON.stringify([getSetDice(get()) ?? DESIGN_FIELDS.map(k => get()[k]), get().supportSettings])
+  for (const [type, shapes] of Object.entries(DIE_SHAPES)) for (const [i, shape] of shapes.entries()) {
+    useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null, selectedFaceIndex: null, loadedFonts: [{ ...font, name: 'A' }, { ...font, name: 'B' }] })
+    get().setDiceType(type)
+    if (i) get().setDiceShape(shape.id)
+    for (const step of ['die', 'faces', 'supports']) need(!canReset(get(), step), `${type} ${shape.id}: a new one can be reset (${step})`)
+  }
+  get().createSet({ name: 'Test', dice: [['d6', null], ['d8', 'crystal']] })
+  const stop = startHistory(useDiceStore)
+  const start = looks(), startFaces = get().faces.length
+  const cases = [
+    ['die', () => { get().setSize(23); get().setRounding('edges'); get().setStand('face'); get().addPin(pin) }],
+    ['faces', () => { get().styleAllFaces({ fontIndex: 1 }, {}); get().setBorder({ style: 'line' }, {}); get().updateTextEntry(2, get().faces[2].texts[0].id, { text: 'X' }) }],
+    ['supports', () => { get().updateSupportSetting('fins', 'offset', 2); get().addPin(pin) }],
+  ]
+  const plain = s => s.replace(/"id":"[^"]*",?/g, '').replace(/"custom":false,?/g, '')
+  for (const [step, change] of cases) {
+    endStep(); change()
+    need(canReset(get(), step), `${step}: nothing to reset after a change`)
+    for (const [other] of cases) if (other !== step) need(!canReset(get(), other) || (step === 'die' && other === 'supports'), `changing ${step} counts as changing ${other}`)
+    const changed = looks()
+    endStep(); get().resetStep(step); endStep()
+    need(plain(looks()) === plain(start), `${step}: is not back to how it started`)
+    need(!canReset(get(), step), `${step}: can be reset twice`)
+    undo()
+    need(looks() === changed, `${step}: undo does not bring it back`)
+    redo()
+    need(plain(looks()) === plain(start), `${step}: redo does not reset it again`)
+  }
+  // Only the face that is selected
+  get().styleAllFaces({ fontIndex: 1 }, {})
+  get().updateTextEntry(1, get().faces[1].texts[0].id, { text: 'X' })
+  get().setSelectedFace(1)
+  get().resetStep('faces')
+  need(get().faces.length === startFaces && get().faces[1].texts[0].text !== 'X' && !get().faces[1].custom, 'the selected face is not reset')
+  need(get().faces.every((f, i) => i === 1 || f.texts[0].fontIndex === 1), 'resetting one face changes others')
+  get().setSelectedFace(null)
+  stop()
+  return problems
+}
+
+/** The whole set side by side: on one floor, in order, apart, and left when a die is opened */
+export function checkSetView() {
+  const problems = []
+  const get = useDiceStore.getState
+  const many = { name: 'Many', dice: [...DICE_SETS[0].dice, ...DICE_SETS[2].dice, ...DICE_SETS[3].dice] }
+  for (const set of [...DICE_SETS, many, { name: 'One', dice: [['d20', null]] }]) {
+    get().createSet(set)
+    const corners = getSetDice(get()).map(d => describeDie(d).allFaces.flatMap(f => f.vertices))
+    const boxes = lineUp(corners).map((move, i) => [0, 1, 2].map(k => [Math.min, Math.max].map(m => m(...corners[i].map(p => p[k])) + move[k])))
+    if (boxes.length !== set.dice.length) problems.push(`${set.name}: shows ${boxes.length} dice`)
+    if (boxes.some(([, y]) => Math.abs(y[0]) > 1e-6)) problems.push(`${set.name}: a die is not on the floor`)
+    boxes.forEach((a, i) => boxes.slice(i + 1).forEach((b, j) => {
+      const apart = Math.max(...[0, 2].map(k => Math.max(b[k][0] - a[k][1], a[k][0] - b[k][1])))
+      if (apart < 6.9) problems.push(`${set.name}: dice ${i + 1} and ${i + j + 2} are ${apart.toFixed(1)} mm apart`)
+    }))
+    if (set.dice.length <= 8 && boxes.slice(1).some((b, i) => b[0][0] < boxes[i][0][1])) problems.push(`${set.name}: not in one row, in order`)
+  }
+  get().createSet(DICE_SETS[0])
+  const [first, second] = get().dieSet.members
+  const leaves = (how, action) => {
+    get().setViewSet(true)
+    if (!get().viewSet) problems.push('does not open')
+    action()
+    if (get().viewSet) problems.push(`stays when ${how}`)
+  }
+  leaves('another die is opened', () => get().openSetMember(second.id))
+  leaves('the same die is opened', () => get().openSetMember(second.id))
+  leaves('a face is chosen', () => get().setSelectedFace(0))
+  leaves('choosing the lowest part', () => get().setPickingLowest(true))
+  leaves('its die is removed', () => get().removeFromSet(second.id))
+  get().openSetMember(first.id)
+  get().setViewSet(true)
+  get().styleAllFaces({ depth: 0.5 }, { wholeSet: true })
+  if (!get().viewSet) problems.push('closes when the set is styled')
+  get().setViewSet(false)
+  get().setPickingLowest(false)
   return problems
 }
 

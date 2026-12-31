@@ -24,6 +24,7 @@ export const BORDER_STYLES = [
   { id: 'waves', name: 'Waves' },
   { id: 'knot', name: 'Celtic knot' },
   { id: 'filigree', name: 'Filigree' },
+  { id: 'runic', name: 'Runic' },
 ]
 
 /** Ornamental patterns fill a band, so for them "width" is the width of the whole pattern */
@@ -49,6 +50,8 @@ export function insideRadius(face) {
 export function defaultBorder(face, style) {
   const room = insideRadius(face)
   const between = (lo, x, hi) => +Math.max(lo, Math.min(hi, x)).toFixed(2)
+  // Runes have to be larger to be told apart
+  if (style === 'runic') return { style, inset: 0.5, width: between(1.15, room * 0.34, 2.5), depth: 0.4, mode: 'cut' }
   if (isOrnate(style)) return { style, inset: 0.5, width: between(0.9, room * 0.3, 2.4), depth: 0.4, mode: 'cut' }
   return { style, inset: between(0.5, room * 0.13, 1), width: between(0.3, room * (style === 'double' ? 0.07 : 0.1), 0.6), depth: 0.4, mode: 'cut' }
 }

@@ -5,6 +5,7 @@ import { useDiceFaces } from './hooks/useDiceFaces.js'
 import { useViewport } from './hooks/useViewport.js'
 import { useFaceTextures } from './hooks/useFaceTextures.js'
 import { useCasePreview } from './hooks/useCasePreview.js'
+import { useSetView } from './hooks/useSetView.js'
 import { useSolidRebuild } from './hooks/useSolidRebuild.js'
 import { exportDiceSTL, exportBlankSTL, buildDieToPrint, buildBlankToPrint, exportPlates, exportCaseSTL, exportHingeTestSTL, exportRingSTL } from './export/exportSTL.js'
 import { Layout } from './components/Layout.jsx'
@@ -57,12 +58,17 @@ export default function App() {
     [diceType, diceShape, sizeInMM, secondSize, d2Sides, d2Height, d8Height, d10Radius, pose, rounding])
   const { faceDescriptors, allFaces, classificationDescriptors } = useDiceFaces(die)
 
+  const viewSet = useDiceStore(s => s.viewSet)
+  const setViewSet = useDiceStore(s => s.setViewSet)
+  const canViewSet = isSet && !onlyCase && step !== 'supports' && step !== 'case'
+
   const goToStep = useCallback((next) => {
     setStep(next)
     setExportResult(null)
     if (next !== 'supports') setPinMode(false)
     if (next !== 'faces') setSelectedFace(null)
-  }, [setPinMode, setSelectedFace])
+    if (next === 'supports' || next === 'case') setViewSet(false) // they have a view of their own
+  }, [setPinMode, setSelectedFace, setViewSet])
 
   // Clicking a face opens it for editing; clicking it again deselects it.
   // While arranging supports it does nothing, so that the view stays put. Real dice can't be edited.
@@ -142,6 +148,7 @@ export default function App() {
     ready: fontsReady,
   })
 
+  useSetView({ active: viewSet && canViewSet && fontsReady, showCase, loadedFonts })
   useCasePreview({ active: step === 'case' && fontsReady, showCase, loadedFonts })
 
   useEffect(() => {
@@ -256,7 +263,7 @@ export default function App() {
           }}
         />
       }
-      viewport={<ViewportPanel canvasRef={canvasRef} isBuilding={isBuilding} hasDie={hasDie} onResetView={resetView} onSetGrid={setGridVisible} onSetAxes={setAxesVisible} onToggleBanana={toggleBanana} />}
+      viewport={<ViewportPanel step={step} viewSet={canViewSet ? viewSet : null} onViewSet={setViewSet} canvasRef={canvasRef} isBuilding={isBuilding} hasDie={hasDie} onResetView={resetView} onSetGrid={setGridVisible} onSetAxes={setAxesVisible} onToggleBanana={toggleBanana} />}
     />
   )
 }

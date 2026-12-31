@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ViewActions } from './ViewActions.jsx'
 
 function HomeIcon() {
   return (
@@ -32,7 +33,8 @@ function AxesIcon() {
   )
 }
 
-export function ViewportPanel({ canvasRef, isBuilding, hasDie, onResetView, onSetGrid, onSetAxes, onToggleBanana }) {
+/** viewSet: whether the whole set is shown, or null where it can't be */
+export function ViewportPanel({ step, viewSet, onViewSet, canvasRef, isBuilding, hasDie, onResetView, onSetGrid, onSetAxes, onToggleBanana }) {
   const [gridOn, setGridOn] = useState(true)
   const [axesOn, setAxesOn] = useState(false)
   const [bananaOn, setBananaOn] = useState(false)
@@ -49,6 +51,15 @@ export function ViewportPanel({ canvasRef, isBuilding, hasDie, onResetView, onSe
           <span>{hasDie ? 'Updating…' : 'Building your die…'}</span>
         </div>
       )}
+      <div className="view-top">
+        <ViewActions step={step} />
+        {viewSet !== null && (
+          <div className="view-set">
+            <button className="btn" aria-pressed={viewSet} onClick={() => onViewSet(!viewSet)}>{viewSet ? 'Back to one die' : 'View whole set'}</button>
+            {viewSet && <span>Click a die to open it</span>}
+          </div>
+        )}
+      </div>
       <div className="viewport-side-controls">
         <button className="btn-side-icon" onClick={onResetView} title="Reset to home view" aria-label="Reset to home view">
           <HomeIcon />

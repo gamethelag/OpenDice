@@ -14,21 +14,13 @@ import { Segmented } from './Segmented.jsx'
 
 /** With no face selected, everything here changes all faces */
 export function FacesStep({ onFocusFace }) {
-  const { diceType, diceShape, selectedFaceIndex, faces, applyNumberLayout, resetFaces } = useDiceStore()
+  const { diceType, diceShape, selectedFaceIndex, applyNumberLayout } = useDiceStore()
   const layouts = layoutsFor(diceType, diceShape)
-
-  const reset = () => {
-    if (faces.some(f => f.custom) && !window.confirm('Reset every face? This also undoes the faces you edited yourself.')) return
-    resetFaces()
-  }
 
   return (
     <>
       <section className="panel-section">
-        <div className="section-header">
-          <h2 className="section-title">Choose what to edit</h2>
-          <button className="btn-link" onClick={reset}>Reset all faces</button>
-        </div>
+        <h2 className="section-title">Choose what to edit</h2>
         <FaceGrid onFocusFace={onFocusFace} />
         {layouts.spindown && (
           <div className="field-row">

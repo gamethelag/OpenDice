@@ -64,7 +64,7 @@ export default function App() {
 
   const viewSet = useDiceStore(s => s.viewSet)
   const setViewSet = useDiceStore(s => s.setViewSet)
-  const canViewSet = isSet && !onlyCase && step !== 'supports' && step !== 'case'
+  const canViewSet = isSet && !isOwned && step !== 'supports' && step !== 'case' && step !== 'mold'
 
   const goToStep = useCallback((next) => {
     setStep(next)

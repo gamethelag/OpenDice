@@ -72,6 +72,7 @@ const BASICS = [
   ['blanks', m => m.checkInnerBlanks()],
   ['master sizes', m => m.checkMasterSizes()],
   ['hinge test piece', m => m.checkHingeTests()],
+  ['case of a chosen size', (m, font) => m.checkCaseSize({ ...font, name: 'Arimo' })],
   ['case for your own dice', m => m.checkOwnDice()],
 ]
 async function checkBasic(out, index) {

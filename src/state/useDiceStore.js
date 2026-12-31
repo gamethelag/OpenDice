@@ -162,7 +162,7 @@ const USUAL_SUPPORTS = {
   bumpers: { enabled: false, radius: 0.6 },
 }
 // How a case is made (see planCase), and what is particular to one case
-const USUAL_CASE = { clearance: 0.4, depth: 50, lid: true, hingeGap: 0.3, stackable: true, ridgeSqueeze: 0.15, labels: false }
+const USUAL_CASE = { clearance: 0.4, depth: 50, lid: true, hingeGap: 0.3, stackable: true, ridgeSqueeze: 0.15, labels: false, sized: false, caseWidth: 0, caseDepth: 0, caseHeight: 0 }
 const ONE_CASE = { named: false, name: null, nameFont: null, nameSize: 70, nameX: 0, nameY: 0, logo: null, logoSize: 80, logoX: 0, logoY: 0, ownSizes: {} }
 
 /** Where the name and logo go until you move them: the logo above the name, or either one in the middle */
@@ -755,6 +755,10 @@ export const useDiceStore = create((set) => ({
   blankExtra: 0.5, // how much further in than the engraving a matching blank's faces are (mm)
   setBlankExtra: (blankExtra) => set({ blankExtra }),
   caseSettings: { ...mergeSettings(USUAL_CASE, savedDefaults.case), ...ONE_CASE },
+  /** Make cases this [width, depth, height] when closed, whatever is in them, or null to fit the dice */
+  setCaseSize: (size) => set(({ caseSettings: c }) => ({
+    caseSettings: size ? { ...c, sized: true, caseWidth: size[0], caseDepth: size[1], caseHeight: size[2] } : { ...c, sized: false },
+  })),
   setCaseSetting: (key, value) => set(state => ({ caseSettings: { ...state.caseSettings, [key]: value } })),
   /** Whether the lid has a name, and its logo or null. Either can be there without the other. */
   setCaseNamed: (named) => set(({ caseSettings: c }) => ({ caseSettings: arrangeLid(c, { named }) })),

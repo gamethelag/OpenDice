@@ -382,5 +382,9 @@ button:disabled { cursor: default; opacity: 0.5; }
 .price { display: flex; gap: 6px; }
 .price select { flex: none; }
 .price input { width: 72px; padding: 4px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); text-align: right; }
+.case-size { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.case-size label { display: grid; gap: 4px; }
+.case-size input { width: 100%; min-width: 0; padding: 4px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); text-align: right; }
+.case-short { display: grid; gap: 6px; justify-items: start; padding: 12px; background: var(--accent-soft); border-radius: var(--radius); font-size: 13px; }
 .own-sizes { display: grid; grid-template-columns: 1fr 72px 72px 28px; align-items: center; gap: 6px 10px; }
 .own-sizes input { min-width: 0; padding: 4px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); text-align: right; }

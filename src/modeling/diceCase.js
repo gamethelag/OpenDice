@@ -34,6 +34,7 @@ const UNDER = 3        // how far notches reach in under the widest part of a di
 const LIP = 0.6        // channels and notches stop this far above the bottom of the pocket (mm)
 const SCOOP = 6.5      // with a lid, room for a finger between a die and the front or back wall (mm)
 const LONG = 1.35      // a die this much longer than it is wide lies along the row
+const EXACT = 1e-6     // rounding errors when comparing sizes (mm)
 const LEAST_FLAT = 0.9 // how level the face on top has to be, as the upward part of its direction
 
 const { geom3, poly3 } = jscad.geometries
@@ -168,10 +169,12 @@ function layDie(die, { clearance, depth, ownSizes }) {
  *   lid: whether it has a hinged lid, hingeGap: between the moving parts of the hinge (mm),
  *   stackable: whether it has a ridge and grooves for stacking, if it has a lid,
  *   ridgeSqueeze: how far the ridge's ribs are squeezed by the lid (mm), labels: whether each pocket says what goes in it,
- *   ownSizes: { height, width } by id (mm), of real dice that differ from the ones here }
+ *   ownSizes: { height, width } by id (mm), of real dice that differ from the ones here,
+ *   sized: whether to make it caseWidth x caseDepth x caseHeight (mm), as closedSize gives them, if the dice fit }
  * @returns {{ size: number[], dice: Array, print: number[], lid: object, ring: object }} `print` is the room the case takes on the printer,
  *   and `ring.print` with its stacking ridge beside it. `ring` is null if there is none, or no room for it on the bed. size is [width, height, depth] in mm. The tray is centred on x = z = 0, with
- *   its underside at a height of 0. Each die has `place`, which takes a point on the die to where it goes in the tray.
+ *   its underside at a height of 0. `least` is the smallest closed size
+ *   these dice need, if they don't fit in the size asked for: the case is then larger. Each die has `place`, which takes a point on the die to where it goes in the tray.
  */
 export function planCase(dice, settings) {
   const hinged = Boolean(settings.lid)
@@ -185,6 +188,10 @@ export function planCase(dice, settings) {
   const sizeOf = rows => [Math.max(hinged ? LEAST_WIDTH : 0, ...rows.map(r => rowWidth(r) + 2 * margin)),
     rows.reduce((sum, row) => sum + rowDepth(row), 0) + between * (rows.length - 1) + behind + before]
 
+  const alone = FLOOR + Math.max(...laid.map(d => d.pocketDepth))
+  const leastHeight = hinged ? heightWithLid(alone, laid, settings.stackable) : alone
+  const asked = settings.sized ? [settings.caseWidth, settings.caseHeight / (hinged ? 2 : 1), settings.caseDepth] : null
+
   // Keep the dice in order, but break them into rows wherever makes the smallest tray that isn't a long strip
   let best = null
   const tryRows = (rows, rest) => {
@@ -197,16 +204,19 @@ export function planCase(dice, settings) {
     const long = (a, b) => Math.max(1, Math.max(a, b) / Math.min(a, b) / 1.8)
     const score = w * d * long(w, d) * (hinged ? long(w, tray) : 1)
       * (Math.max(w, d + (hinged ? 20 : 0)) > BED ? 1000 : 1) // with the hinge and clip
+      * (asked && (w > asked[0] + EXACT || tray > asked[2] + EXACT) ? 1e6 : 1)
     if (!best || score < best.score - 1e-6) best = { score, rows }
   }
   tryRows([], laid)
   const { rows } = best
-  const [width, depth] = sizeOf(rows)
-  const alone = FLOOR + Math.max(...laid.map(d => d.pocketDepth))
-  const height = hinged ? heightWithLid(alone, laid, settings.stackable) : alone
+  const [leastWidth, leastDepth] = sizeOf(rows)
+  const least = [leastWidth, leastHeight, leastDepth]
+  const size = asked ? least.map((v, k) => Math.max(v, asked[k])) : least
+  const [width, height, depth] = size
+  const isShort = Boolean(asked) && least.some((v, k) => v > asked[k] + EXACT)
 
   const placed = [], channels = []
-  let z = -depth / 2 + behind
+  let z = -depth / 2 + behind + (depth - leastDepth) / 2 // any spare depth is shared by the front and back
   rows.forEach((row, r) => {
     // Share out any spare width evenly
     const spare = (width - 2 * margin - rowWidth(row)) / (row.length + 1)
@@ -230,8 +240,11 @@ export function planCase(dice, settings) {
     }
     z = front + between
   })
-  return finish([width, height, depth], placed, channels, margin, settings)
+  return { ...finish(size, placed, channels, margin, settings), least: isShort ? closedSize({ size: least, lid: hinged }) : null }
 }
+
+/** Width, depth and height of a case when it is shut, without its hinge, clip and ridge: what to measure to match one (mm) */
+export const closedSize = ({ size: [width, height, depth], lid }) => [width, depth, lid ? 2 * height : height]
 
 function finish(size, dice, channels, margin, settings) {
   const lid = settings.lid ? planLid(size, settings.hingeGap, Boolean(settings.stackable)) : null

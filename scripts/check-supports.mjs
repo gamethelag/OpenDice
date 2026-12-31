@@ -72,6 +72,9 @@ const BASICS = [
   ['blanks', m => m.checkInnerBlanks()],
   ['master sizes', m => m.checkMasterSizes()],
   ['hinge test piece', m => m.checkHingeTests()],
+  ['resetting steps', (m, font) => m.checkResets(font)],
+  ['runes', m => m.checkRunes()],
+  ['whole set view', m => m.checkSetView()],
   ['case of a chosen size', (m, font) => m.checkCaseSize({ ...font, name: 'Arimo' })],
   ['case for your own dice', m => m.checkOwnDice()],
 ]

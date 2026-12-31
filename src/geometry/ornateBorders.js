@@ -1,7 +1,7 @@
 import { add, dot, unit, left, turn, sidesOf, inset } from './flat.js'
 
 /*
- * Ornamental borders: vines, laurel, curling waves, Celtic knots and filigree.
+ * Ornamental borders: vines, laurel, curling waves, Celtic knots, filigree and runes.
  *
  * Each fills a band just inside the edge of a face. All are drawn with strokes
  * that swell and taper. Strokes never touch each other, so each one is a simple
@@ -272,6 +272,120 @@ function filigree(outline, gap, B) {
   return scrolls ? strips : [] // the corners look lost on their own
 }
 
+/*
+ * Runes of the Elder Futhark, as strokes on a grid one high. They spell "pure
+ * luck", with one rune for the ck, as runes go by sound. Perthro, the p, is
+ * often thought to mean a dice cup.
+ *
+ * If you change the words, keep to runes that can be cut without strokes meeting,
+ * and avoid those that extremist groups use (such as sowilo, othala, tiwaz and algiz).
+ */
+const P = [[0.84, 1], [0.42, 0.75], [0, 1], [0, 0], [0.42, 0.25], [0.84, 0]]
+const U = [[0, 0], [0, 1], [0.6, 0.66], [0.6, 0]]
+const R = [[0, 0], [0, 1], [0.76, 0.76], [0.45, 0.48], [0.78, 0]]
+const E = [[0, 0], [0, 1], [0.36, 0.62], [0.72, 1], [0.72, 0]]
+const L = [[0, 0], [0, 1], [0.5, 0.62]]
+const K = [[0.46, 0.96], [0, 0.5], [0.46, 0.04]]
+const WORDS = [P, U, R, E, null, L, U, K, null] // null: the dot between words
+
+/** Straight cuts that keep their width round corners */
+function chisel(points, t) {
+  const outer = [], inner = []
+  points.forEach((p, i) => {
+    const before = i ? unit(add(p, points[i - 1], -1)) : null
+    const after = i < points.length - 1 ? unit(add(points[i + 1], p, -1)) : null
+    const side = left(unit(add(before ?? after, after ?? before)))
+    const reach = t / 2 / Math.max(0.6, dot(side, left(before ?? after)))
+    outer.push(add(p, side, -reach))
+    inner.push(add(p, side, reach))
+  })
+  return { outer, inner, closed: false }
+}
+
+/** A diamond, pointing along `up` */
+const diamond = (centre, up, r, corner) => ({
+  outer: [add(centre, up, -r), add(centre, left(up), -r * 0.8)], inner: [add(centre, left(up), r * 0.8), add(centre, up, r)], closed: false, corner,
+})
+
+/** A rune, or the dot between words, filling a height from 0 to B and starting at x = 0 */
+function rune(points, B, t) {
+  if (!points) {
+    const r = Math.max(0.15, 0.12 * B)
+    return { width: 1.6 * r, strip: diamond([0.8 * r, B / 2], [0, 1], r) }
+  }
+  let scale = B - t, strip, low, high
+  for (let i = 0; i < 4; i++) {
+    strip = chisel(points.map(([x, y]) => [x * scale, y * scale]), t)
+    const ys = [...strip.outer, ...strip.inner].map(p => p[1])
+    low = Math.min(...ys)
+    high = Math.max(...ys)
+    if (high - low > B) scale -= high - low - B
+  }
+  const xs = [...strip.outer, ...strip.inner].map(p => p[0])
+  const from = Math.min(...xs)
+  const move = p => [p[0] - from, p[1] - (low + high) / 2 + B / 2]
+  return { width: Math.max(...xs) - from, strip: { ...strip, outer: strip.outer.map(move), inner: strip.inner.map(move) } }
+}
+
+/** The words cut as small as this, thinner if the strokes would otherwise run together */
+function wordsAt(B) {
+  for (let t = Math.max(0.25, Math.min(0.5, 0.19 * B)); t > 0.1; t *= 0.88) {
+    const runes = WORDS.map(points => rune(points, B, t))
+    if (!runes.some(r => tangled([r.strip]))) return runes
+  }
+  return null
+}
+
+function runic(outline, gap, B) {
+  const corners = middleLine(outline, gap + B / 2)
+  const words = corners && wordsAt(B)
+  if (!words) return []
+  const least = Math.max(0.3, 0.2 * B) // between runes
+  const clear = corner => Math.max(0.3 * B + least, clearOf(corner, 0.5 * B) + least / 2)
+  const sides = corners.map((c, i) => ({ start: clear(c), room: c.length - clear(c) - clear(corners[(i + 1) % corners.length]) }))
+
+  // As many as fit along each side, reading on from one to the next
+  const most = sides.map(() => Infinity)
+  const layOut = () => {
+    let next = 0
+    return sides.map(({ room }, i) => {
+      const runes = []
+      let used = -least
+      while (runes.length < most[i] && used + least + words[next % words.length].width <= room) {
+        used += least + words[next % words.length].width
+        runes.push(words[next++ % words.length])
+      }
+      return { runes, used }
+    })
+  }
+  let lines = layOut()
+  const count = () => lines.reduce((sum, l) => sum + l.runes.length, 0)
+  // Then fewer, taken from the fullest sides, until the words come out whole. The last dot isn't needed.
+  const whole = () => [0, words.length - 1].includes(count() % words.length)
+  const full = lines
+  while (count() >= words.length - 1 && !whole()) {
+    const crowded = lines.map((l, i) => (l.runes.length ? l.used / sides[i].room : -1))
+    const i = crowded.indexOf(Math.max(...crowded))
+    most[i] = lines[i].runes.length - 1
+    lines = layOut()
+  }
+  if (count() < words.length - 1) lines = full // no room for all of it
+  if (!count()) return []
+
+  return corners.flatMap((c, i) => {
+    const { runes, used } = lines[i]
+    // Spread out, with their feet to the edge of the face
+    const spare = (sides[i].room - used) / (runes.length + 1)
+    let x = sides[i].start + spare
+    return [diamond(c.p, c.into, 0.3 * B, i), ...runes.map(({ width, strip }) => {
+      const at = x
+      const place = ([a, b]) => add(add(c.p, c.dir, at + a), c.inward, b - B / 2)
+      x += width + least + spare
+      return { ...strip, outer: strip.outer.map(place), inner: strip.inner.map(place) }
+    })]
+  })
+}
+
 const APART = 0.05 // least gap between strokes (mm)
 
 const side = (a, b, p) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
@@ -325,5 +439,5 @@ const largest = draw => (outline, gap, width) => {
   return []
 }
 
-export const ORNATE = Object.fromEntries(Object.entries({ vine, laurel, waves, knot, filigree })
+export const ORNATE = Object.fromEntries(Object.entries({ vine, laurel, waves, knot, filigree, runic })
   .map(([style, draw]) => [style, largest(draw)]))

@@ -1,7 +1,8 @@
 import * as jscad from '@jscad/modeling'
 import { ShapeUtils } from 'three'
+import { block } from '../modeling/blocks.js'
 import { buildTextShape, textLoops } from '../modeling/TextEmbosser.js'
-import { BED, WALL, LUG_OUT, EDGE, KEYS, FRAME, WEDGE, wedgePlaces, keyInside, baseOver } from './moldPlan.js'
+import { BED, WALL, LUG_OUT, EDGE, KEYS, FIN, CLAMP, finThick, finPair, clipsEach, keyInside, baseOver } from './moldPlan.js'
 import { fontFrom, boxOf, isIn } from './labelStamp.js'
 import { at, onSide, roundRectangle, outAt } from './stations.js'
 
@@ -14,7 +15,7 @@ import { at, onSide, roundRectangle, outAt } from './stations.js'
  * goes over both from the top. Below its thread is a cone, as there is on the
  * halves, so the further down it is screwed the harder it squeezes them
  * together, all the way round, at the height where the base has to be sealed.
- * A rectangular mold has a frame and wedges instead.
+ * A rectangular mold has fins for bulldog clips or printed clamps instead, and a round one can too.
  *
  * The halves and the ring are described by their radius at each height and
  * angle, and made directly from that. Cutting threads out of solids is slow.
@@ -107,20 +108,67 @@ const fromMiddle = ({ isRound, radius }, { angle, side, along }) => (isRound ? r
 /** How long the fill marks are, leaving room for the numbers on a short side (mm) */
 const markLong = ({ isRound, flat }) => (isRound ? MARK.long : Math.min(MARK.long, 2 * (flat[0] - 8.5)))
 
+/** How much further round than a station a point has to be, to be at a height of z beside the join that is nearest */
+function besideJoin({ angle, side, along }, out, z) {
+  if (side !== undefined) return side === 0 ? z - along : -z - along
+  const from = Math.asin(z / out)
+  return out * ((angle < Math.PI / 2 ? from : Math.PI - from) - angle)
+}
+
+/**
+ * The outside of a half that is held by clips or clamps, from the bottom up. At its ends it reaches out into a fin with flat sides, which stands
+ * on the bed. `fin` is how far
+ * through that a station is, from 0 to 1, `behind` which part of the back of its lip it is at, if any, and `isEnd` is where it meets the wall.
+ */
+function clippedOutside(plan, station) {
+  const { radius, legs, top } = plan, { lip, lead } = FIN
+  const wall = radius + WALL, rib = wall + FIN.rib, high = top - FIN.under
+  const neck = wall + FIN.reach - FIN.edge
+  const inFin = (out, y, part, more = 0) => [out, y, besideJoin(station, out, part * (finThick(plan, y) + more))]
+  if (station.fin === undefined) {
+    const foot = [[rib - 0.6, -legs], [rib - 0.6, -legs], [rib, -legs + 0.6], [rib, SHOULDER], [wall, SHOULDER], ...Array(4).fill([wall, high])]
+    return station.isEnd ? foot.map(p => inFin(...p, 1)) : foot // where the fin is flat, and may slope
+  }
+  // The neck is where the lip starts. Its points are in every section, so that the flat ends of the fin don't fold over themselves.
+  const [out, more] = [[wall + FIN.reach, lip], [neck, lip], [neck, 0]][station.behind ?? 0]
+  return [
+    inFin(neck, -legs, station.fin), ...[-legs, -legs + 0.6, SHOULDER, SHOULDER, high - lead].map(y => inFin(out, y, station.fin, more)),
+    inFin(out, high, station.fin, more - lead), inFin(neck, high, station.fin, -lead), [wall, high],
+  ]
+}
+
+/** The stations of a half with those fins. Where one ends there are two in the same place. */
+function clippedStations(plan, extra) {
+  const { isRound, flat, radius, legs } = plan, { thick } = FIN // the least it is, at the top
+  const last = s => [...[0, 1, 2].map(behind => ({ ...s, fin: 1, behind })), { ...s, isEnd: true }]
+  if (!isRound) {
+    return roundRectangle(flat, [[thick], extra, [-thick]], true).flatMap(s => {
+      if (s.side !== 0 && s.side !== 2) return [s]
+      const from = Math.abs(s.along)
+      return from > thick + 1e-6 ? [s] : from < thick - 1e-6 ? [{ ...s, fin: from / thick }] : s.side ? last(s).reverse() : last(s)
+    })
+  }
+  const step = 2 * Math.PI / SEGMENTS, end = Math.asin(thick / (radius + WALL)), past = Math.asin(finThick(plan, -legs) / (radius + WALL))
+  const first = Array.from({ length: SEGMENTS }, (_, i) => i * step).filter(a => a < end - step / 10).map(angle => ({ angle, fin: angle / end }))
+  const middle = Array.from({ length: SEGMENTS / 2 }, (_, i) => i * step).filter(a => a > past + step / 10 && a < Math.PI - past - step / 10).map(angle => ({ angle }))
+  const start = [...first, ...last({ angle: end })]
+  return [...start, ...middle, ...start.map(s => ({ ...s, angle: Math.PI - s.angle })).reverse()]
+}
+
 /** The outline of a half at a station, anticlockwise: down the inside, then up the outside */
 function halfSection(plan, station) {
-  const { radius: r, depth, top, gap, marks, legs, isRound } = plan, { angle } = station
+  const { radius: r, depth, top, gap, marks, legs, isClipped } = plan, { angle } = station
   const notch = MARK.deep * Math.max(0, Math.min(1, (markLong(plan) / 2 - fromMiddle(plan, station)) / 2 + 1)) // fades out at both ends
   const cuts = pour => marks.filter(m => m.pour === pour).reverse().flatMap(({ y }) => [[r, y + MARK.deep], [r + notch, y], [r, y - MARK.deep]])
-  const wall = r + WALL, wedge = EDGE.thick + gap / 2, deep = EDGE.out + 0.2, grip = wall + GRIP + (isRound ? bumps(r, angle) : 0)
+  const wall = r + WALL, wedge = EDGE.thick + gap / 2, deep = EDGE.out + 0.2, grip = wall + GRIP + bumps(r, angle)
   return [
     [r, top], ...cuts('cap'), [r, depth + LINE], [r + LINE, depth], [r, depth - LINE], ...cuts('body'),
     [r, wedge], [r + deep, wedge - deep], [r + deep, deep - wedge], [r, -wedge], [r, -legs],
-    [grip - 0.6, -legs], [grip, -legs + 0.6],
-    ...(isRound ? [
+    ...(isClipped ? clippedOutside(plan, station) : [
+      [grip - 0.6, -legs], [grip, -legs + 0.6],
       [grip, SHOULDER], [wall + cone(SHOULDER), SHOULDER], [wall + cone(CONE.to), CONE.to], [wall, CONE.to],
       ...range(THREAD.from, THREAD.to, 0.25).map(y => [wall + bodyThread(angle, y), y]),
-    ] : [[grip, FRAME.from], [wall, FRAME.from]]), // a ledge for the frame to rest on
+    ]),
     [wall, top - 0.6], [wall - 0.6, top],
   ]
 }
@@ -183,8 +231,8 @@ export function buildHalf(plan, fonts = []) {
   const { radius, top, legs, isRound, flat } = plan
   const { solids: numbers, reach } = markNumbers(plan, fonts)
   const step = 2 * Math.PI / SEGMENTS, long = markLong(plan) / 2
-  const stations = isRound ? Array.from({ length: SEGMENTS / 2 + 1 }, (_, i) => ({ angle: i * step }))
-    : roundRectangle(flat, [[], [long, long + 2, ...(numbers.length ? [reach + 1] : [])].flatMap(v => [-v, v])], true)
+  const extra = [long, long + 2, ...(numbers.length ? [reach + 1] : [])].flatMap(v => [-v, v])
+  const stations = plan.isClipped ? clippedStations(plan, extra) : Array.from({ length: SEGMENTS / 2 + 1 }, (_, i) => ({ angle: i * step }))
   const sections = stations.map(station => ({ ...station, points: halfSection(plan, station) }))
   const onWall = 1 + sections[0].points.findIndex(([r, y]) => r === radius && Math.abs(y - EDGE.thick) < 1) // down to the groove for the base
   const near = stations.map((station, i) => (fromMiddle(plan, station) < reach + 1 + (isRound ? radius * step : 1e-6) ? i : -1)).filter(i => i > 0 && i < stations.length - 1)
@@ -308,32 +356,47 @@ export function buildRingKey({ radius }) {
   return geom3.create([...sweep(sections, false), ...endOf(sections[0].points, sections[0], false), ...endOf(sections.at(-1).points, sections.at(-1), true)])
 }
 
-/** The frame of a rectangular mold, where it rests on the halves. It is printed as it stands. */
-export function buildFrame({ radius, flat }) {
-  const wall = radius + WALL, { from, to, room, least, slope } = FRAME, out = wall + FRAME.out
-  const slots = wedgePlaces(flat), ends = side => slots.filter(s => s.side === side).flatMap(s => [s.along - s.wide / 2, s.along + s.wide / 2])
-  const outside = [[out - 0.6, from], [out, from + 0.6], [out, to - 0.6], [out - 0.6, to]]
-  const plain = [[wall + room, to], [wall + room, from], ...outside]
-  const slot = [[wall + least + slope * (to - from), to], [wall + least, from], ...outside]
-  const inSlot = ({ side, along }, by) => slots.some(s => s.side === side && Math.abs(along + by - s.along) < s.wide / 2)
-  return geom3.create(sweep(roundRectangle(flat, [0, 1, 2, 3].map(ends)).flatMap(station => {
-    if (station.side === undefined) return [{ ...station, points: plain }]
-    const [before, after] = [-0.01, 0.01].map(by => (inSlot(station, by) ? slot : plain))
-    return before === after ? [{ ...station, points: before }] : [{ ...station, points: before }, { ...station, points: after }]
-  }), true))
+/**
+ * A printed clamp for the +x join, where it first touches the fins. It is a C as seen from above, with its slot wider at the bottom, as the fins are.
+ * It is printed as it stands, so that the layers don't pull apart as it opens. The slot is chamfered at the bottom, to guide it on.
+ */
+export function buildClamp(plan) {
+  const { radius, flat, legs, top } = plan, wall = flat[0] + radius + WALL, back = wall + FIN.reach + CLAMP.room
+  const [low, high] = [CLAMP.above - legs, top - FIN.under - 1], side = finThick(plan, low) + CLAMP.arm, [near, far] = [wall + CLAMP.short, back + CLAMP.arm]
+  // The hooks go behind the lips. On a round mold those are a little nearer the middle than their radius.
+  const round = radius + WALL + FIN.reach - FIN.edge, hook = flat[0] + (plan.isRound ? Math.sqrt(round ** 2 - (finThick(plan, -legs) + FIN.lip) ** 2) : round) - CLAMP.slack
+  const loop = (y, wider = 0) => {
+    const slot = finThick(plan, y) + wider, deep = slot + FIN.lip + CLAMP.slack
+    return [
+      [near, -side], [far - 2, -side], [far, 2 - side], [far, side - 2], [far - 2, side], [near, side],
+      [near, slot], [hook, slot], [hook, deep], [back, deep], [back, -deep], [hook, -deep], [hook, -slot], [near, -slot],
+    ]
+  }
+  const levels = [[low, loop(low, FIN.lead)], [low + FIN.lead, loop(low + FIN.lead)], [high, loop(high)]]
+  return geom3.create([
+    ...flatArea({ edge: levels[0][1], holes: [] }, low, false), ...flatArea({ edge: levels[2][1], holes: [] }, high, true),
+    ...levels.slice(1).flatMap(([y1, upper], l) => {
+      const [y0, lower] = levels[l]
+      return lower.flatMap((p, i) => {
+        const j = (i + 1) % lower.length, [a, b, c, d] = [[p[0], y0, p[1]], [upper[i][0], y1, upper[i][1]], [upper[j][0], y1, upper[j][1]], [lower[j][0], y0, lower[j][1]]]
+        return [...triangle(a, b, c), ...triangle(a, c, d)]
+      })
+    }),
+  ])
 }
 
-/** A wedge where it is when it first touches both the frame and the halves */
-export function buildWedge({ radius, flat }, { side, along, wide }) {
-  const wall = radius + WALL, thick = y => FRAME.least + FRAME.slope * (y - FRAME.from), { from, head, high, out, room } = WEDGE
-  const points = [[wall, from], [wall + thick(from), from], [wall + thick(head), head], [wall + out, head], [wall + out, head + high], [wall, head + high]]
-  const sections = [-1, 1].map(s => ({ ...onSide(flat, side, along + s * (wide - room) / 2), points }))
-  return geom3.create([...sweep(sections, false), ...endOf(points, sections[0], false), ...endOf(points, sections[1], true)])
+/** Roughly what a clip looks like, only for the picture: those of the +x join, which otherHalf turns to the other one */
+export function clipShapes(plan) {
+  const { radius, flat, legs, top, clipWide } = plan, clipReach = clipWide / 2, count = clipsEach(plan), wide = Math.min(clipWide, legs + top)
+  const out = flat[0] + radius + WALL + FIN.reach, room = (legs + top - FIN.under) / count
+  const jaw = finPair(plan) / 2 + 0.8, outline = [[out - 0.6 * clipReach, -jaw], [out + 0.5 * clipReach, -jaw - 4], [out + 0.5 * clipReach, jaw + 4], [out - 0.6 * clipReach, jaw]]
+  return Array.from({ length: count }, (_, i) => { const middle = -legs + (i + 0.5) * room; return block(outline, middle - wide / 2, middle + wide / 2) })
 }
 
 /** What squeezes the halves together, where it goes, in as many pieces as it needs. */
 export function ringPieces(plan) {
-  if (!plan.isRound) return [buildFrame(plan), ...wedgePlaces(plan.flat).map(w => buildWedge(plan, w))]
+  if (plan.isClamped) { const clamp = buildClamp(plan); return [clamp, moved(clamp, otherHalf)] }
+  if (plan.isClipped) return []
   if (!plan.isSplit) return [buildScrewRing(plan)]
   return [buildRingHalf(plan), buildRingKey(plan)].flatMap(s => [s, moved(s, otherHalf)])
 }
@@ -432,15 +495,16 @@ export const buildOutlines = (plan, fonts = []) => geom3.create(topAreas(plan, f
  * The base, where it goes for the first pour. Its edge is held by the groove in
  * the halves, and fits either way up. Its surface has to be plain: silicone under pressure pushes the tape into any dip, and a cap face
  * that isn't level with the silicone round it leaves a hollow in the cap that resin can't fill. So the lines and letters that show where the
- * dice go are set into it, level with the rest, and see-through tape goes over them. They only work printed together with it.
+ * dice go are set into it, level with the rest, and see-through tape goes over them. They only work printed together with it, so
+ * without a second color it has to be `isPlain`.
  */
-export function buildBase(plan, fonts = []) {
+export function buildBase(plan, fonts = [], isPlain = false) {
   const { radius: r, isRound, flat } = plan
   const { thick, out } = EDGE
   const stations = isRound ? Array.from({ length: SEGMENTS / 2 }, (_, i) => ({ angle: 4 * Math.PI * i / SEGMENTS })) : roundRectangle(flat)
   const loop = (radius, y) => stations.map(station => at([radius, y], station))
   const levels = [loop(r, -thick), loop(r + out, out - thick), loop(r + out, 0)]
-  const tops = topAreas(plan, fonts), colored = tops.flatMap(t => t.colored)
+  const tops = isPlain ? [] : topAreas(plan, fonts), colored = tops.flatMap(t => t.colored)
   return geom3.create([
     poly3.create(levels[0]), ...flatArea({ edge: levels.at(-1).map(([x, , z]) => [x, z]), holes: tops.map(t => t.outside) }, 0, true),
     ...tops.flatMap(t => t.plain).flatMap(a => flatArea(a, 0, true)),
@@ -452,16 +516,21 @@ export function buildBase(plan, fonts = []) {
 /** Turned by 45° on the bed, where something half round takes up least of its width */
 const diagonal = ([x, y, z]) => [(x - z) * Math.SQRT1_2, y, (x + z) * Math.SQRT1_2]
 
-/** Everything to print for a mold: [{ name, solid, inlay }], where only the base has an inlay, see exportThings. All of it is used for both pours. */
-export function moldParts(plan, fonts) {
-  const half = buildHalf(plan, fonts), wide = plan.isRound && 2 * (plan.radius + WALL + GRIP + BUMP) > BED - 6
+/** Only the clamps for a mold, for one that has been held by clips until now */
+export const clampParts = plan => { const clamp = buildClamp(plan); return [1, 2].map(n => ({ name: `Clamp ${n}`, kind: 'Clamp', solid: clamp })) }
+
+/** What to print for a fit test, from planFitTest, in the same form as moldParts */
+export const fitTestParts = plan => moldParts(plan, [], true)
+
+/** Everything to print for a mold: [{ name, kind, solid, inlay }]. Those of the same kind have a number in their name, and the same solid if they are alike. Only the base has an inlay, see exportThings, unless it `isPlain`. All of it is used for both pours. */
+export function moldParts(plan, fonts, isPlain = false) {
+  const half = buildHalf(plan, fonts), wide = !plan.isClipped && 2 * (plan.radius + WALL + GRIP + BUMP) > BED - 6
   const body = wide ? moved(half, diagonal) : half
   const [ringHalf, ringKey] = plan.isSplit ? [moved(buildRingHalf(plan), diagonal), moved(buildRingKey(plan), baseOver)] : []
-  const onItsSide = ([x, y, z]) => [x, z, -y] // where a wedge needs no supports, and is strongest
-  const named = (name, ...solids) => solids.map((solid, i) => ({ name: solids.length > 1 ? `${name} ${i + 1}` : name, solid }))
-  const ring = !plan.isRound ? [...named('Frame', buildFrame(plan)), ...named('Wedge', ...wedgePlaces(plan.flat).map(w => moved(buildWedge(plan, { ...w, side: 0 }), onItsSide)))]
+  const named = (name, ...solids) => solids.map((solid, i) => ({ name: solids.length > 1 ? `${name} ${i + 1}` : name, kind: name, solid }))
+  const ring = plan.isClamped ? clampParts(plan) : plan.isClipped ? []
     : plan.isSplit ? [...named('Screw ring half', ringHalf, ringHalf), ...named('Ring join key', ringKey, ringKey)] : named('Screw ring', buildScrewRing(plan))
   // The base is printed upside down, so that the side the dice go on is against the bed, where it comes out smoothest. The second color is only in its first layers.
-  const base = { name: 'Base', solid: moved(buildBase(plan, fonts), baseOver), inlay: { name: 'Dice outlines', solid: moved(buildOutlines(plan, fonts), baseOver) } }
-  return [...named('Mold half', body, body), ...ring, base, ...named('Key ring', buildKeyRing(plan))]
+  const base = { name: 'Base', kind: 'Base', solid: moved(buildBase(plan, fonts, isPlain), baseOver), inlay: isPlain ? null : { name: 'Dice outlines', solid: moved(buildOutlines(plan, fonts), baseOver) } }
+  return [...named('Mold half', body, body), ...ring, base, ...(plan.dice.length ? named('Key ring', buildKeyRing(plan)) : [])]
 }

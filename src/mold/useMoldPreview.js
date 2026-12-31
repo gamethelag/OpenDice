@@ -8,9 +8,11 @@ import { planStamp, stampFits, buildStamp } from './labelStamp.js'
 import { useMoldStore } from './moldStore.js'
 import { planMolds, blockOver, baseOver, explode, EDGE } from './moldPlan.js'
 import { at, roundRectangle } from './stations.js'
-import { buildHalf, otherHalf, ringPieces, buildKeyRing, buildBase, buildOutlines, MOLD_COLORS } from './moldParts.js'
+import { buildHalf, otherHalf, ringPieces, buildKeyRing, buildBase, buildOutlines, clipShapes, MOLD_COLORS } from './moldParts.js'
 
 const pause = ms => new Promise(r => setTimeout(r, ms))
+
+const CLIP_COLOR = '#3d5a80' // so that they don't look printed
 
 /** The printed parts of the last few molds, as most changes to what is shown leave them as they are */
 const built = new Map()
@@ -21,13 +23,13 @@ function kept(key, build) {
   if (built.size > 16) built.delete(built.keys().next().value)
   return parts
 }
-function partsOf(plan, fonts) {
-  const { radius, flat, keys, inset, keyHigh, isRound, isSplit, depth, top, gap, legs, marks } = plan
-  const key = JSON.stringify([radius, flat, keys, inset, keyHigh, isRound, isSplit, depth, top, gap, legs, marks, fonts.length])
-  const base = JSON.stringify(['base', radius, flat, isRound, plan.dice.map(d => [d.label, d.silhouette]), fonts.length]) // it shows where the dice go
+function partsOf(plan, fonts, isPlain) {
+  const { radius, flat, keys, inset, keyHigh, isRound, isSplit, isClipped, isClamped, clipWide, depth, top, gap, legs, marks } = plan
+  const key = JSON.stringify([radius, flat, keys, inset, keyHigh, isRound, isSplit, isClipped, isClamped, clipWide, depth, top, gap, legs, marks, fonts.length])
+  const base = JSON.stringify(['base', radius, flat, isRound, plan.dice.map(d => [d.label, d.silhouette]), fonts.length, isPlain]) // it shows where the dice go
   return {
-    ...kept(key, () => ({ half: buildHalf(plan, fonts), ring: ringPieces(plan), keyRing: buildKeyRing(plan) })),
-    ...kept(base, () => ({ base: buildBase(plan, fonts), outlines: buildOutlines(plan, fonts) })),
+    ...kept(key, () => ({ half: buildHalf(plan, fonts), ring: ringPieces(plan), clips: isClipped && !isClamped ? clipShapes(plan) : [], keyRing: buildKeyRing(plan) })),
+    ...kept(base, () => ({ base: buildBase(plan, fonts, isPlain), outlines: isPlain ? null : buildOutlines(plan, fonts) })),
   }
 }
 
@@ -56,7 +58,7 @@ export function useMoldPreview({ active, showCase, loadedFonts }) {
       const raise = by => ([x, y, z]) => [x, y + by, z]
       const turn = pour === 'cap' ? baseOver : p => p
       const over = pour === 'cap' ? blockOver(plan) : p => p
-      const { half, ring, base, outlines, keyRing } = partsOf(plan, loadedFonts)
+      const { half, ring, clips, base, outlines, keyRing } = partsOf(plan, loadedFonts, settings.format === 'stl')
       const label = pour === 'cap' && planStamp(settings, loadedFonts)
       const stamp = label && !label.problem && stampFits(label, plan) && kept(JSON.stringify(['stamp', label, loadedFonts.length]), () => buildStamp(label, loadedFonts))
       const { radius, depth } = plan
@@ -74,7 +76,8 @@ export function useMoldPreview({ active, showCase, loadedFonts }) {
         lid: half, placeLid: p => { const [x, y, z] = otherHalf(p); return [x, y, z - apart.halves] },
         isTidy: true,
         pieces: [
-          ...ring.map((solid, i) => ({ solid, place: raise(apart.screw + (exploded && !plan.isRound && i > 0 ? 14 : 0)) })), // the wedges above their frame
+          ...ring.map(solid => ({ solid, place: raise(apart.screw) })),
+          ...clips.flatMap(solid => [p => p, otherHalf].map(way => ({ solid, color: CLIP_COLOR, place: ([x, y, z]) => way([x + (exploded ? 40 : 0), y, z]) }))),
           { solid: base, place: p => raise(apart.base)(turn(p)) },
           { solid: outlines, place: p => raise(apart.base)(turn(p)), color: MOLD_COLORS[1].hex },
           { solid: keyRing, place: p => raise(apart.keys)(turn(p)) },

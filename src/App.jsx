@@ -8,10 +8,10 @@ import { useCasePreview } from './hooks/useCasePreview.js'
 import { useSetView } from './hooks/useSetView.js'
 import { useMoldPreview } from './mold/useMoldPreview.js'
 import { useSolidRebuild } from './hooks/useSolidRebuild.js'
-import { exportDiceSTL, exportBlankSTL, buildDieToPrint, buildBlankToPrint, exportPlates, exportThings, exportCaseSTL, exportHingeTestSTL, exportRingSTL } from './export/exportSTL.js'
-import { moldParts, MOLD_COLORS } from './mold/moldParts.js'
+import { exportDiceSTL, exportBlankSTL, buildDieToPrint, buildBlankToPrint, exportPlates, exportThings, exportParts, exportCaseSTL, exportHingeTestSTL, exportRingSTL } from './export/exportSTL.js'
+import { moldParts, fitTestParts, clampParts, MOLD_COLORS } from './mold/moldParts.js'
 import { printedStamp } from './mold/labelStamp.js'
-import { BED } from './mold/moldPlan.js'
+import { BED, planFitTest } from './mold/moldPlan.js'
 import { Layout } from './components/Layout.jsx'
 import { Header } from './components/Header.jsx'
 import { ViewportPanel } from './components/ViewportPanel.jsx'
@@ -265,9 +265,18 @@ export default function App() {
       setIsExporting(false)
     }
   }
-  const handleExportMold = (plans, name) => exportMoldParts(bed => {
-    const things = plans.flatMap((p, i) => moldParts(p, loadedFonts).map(t => (plans.length > 1 ? { ...t, name: `${dieName(p.of[0])} ${i + 1}, ${t.name.toLowerCase()}` } : t)))
-    return exportThings(things, MOLD_COLORS, bed, name)
+  const handleExportMold = (plans, name, format) => exportMoldParts(bed => {
+    const things = plans.flatMap((p, i) => moldParts(p, loadedFonts, format === 'stl').map(t => {
+      const named = text => (plans.length > 1 ? `${dieName(p.of[0])} ${i + 1}, ${text.toLowerCase()}` : text)
+      return { ...t, name: named(t.name), kind: named(t.kind) }
+    }))
+    return format === 'stl' ? exportParts(things, bed, name) : exportThings(things, MOLD_COLORS, bed, name)
+  }, false)
+  const handleExportClamps = (plan, name, format) => exportMoldParts(bed =>
+    (format === 'stl' ? exportParts(clampParts(plan), bed, name) : exportThings(clampParts(plan), MOLD_COLORS, bed, name)), false)
+  const handleExportFitTest = (plan, format) => exportMoldParts(bed => {
+    const things = fitTestParts(planFitTest(plan)), name = `Cap mold fit test, ${plan.isClamped ? 'clamps' : plan.isClipped ? 'clips' : `${plan.gap} mm thread gap`}`
+    return format === 'stl' ? exportParts(things, bed, name) : exportThings(things, MOLD_COLORS, bed, name)
   }, false)
   const handleExportStamp = stamp => exportMoldParts(bed => exportPlates([printedStamp(stamp, loadedFonts)], bed, `${stamp.text.replace(/[\\/:*?"<>|]/g, '-')}, label stamp`, 0), true)
 
@@ -286,6 +295,8 @@ export default function App() {
             onExportSet: handleExportSet,
             onExportCase: handleExportCase,
             onExportMold: handleExportMold,
+            onExportClamps: handleExportClamps,
+            onExportFitTest: handleExportFitTest,
             onExportStamp: handleExportStamp,
             onSaveSet: saveSetToLibrary,
             onSave: () => saveDiceToLibrary(`${dieName(die)}, ${sizeInMM} mm`, getThumbnail()),

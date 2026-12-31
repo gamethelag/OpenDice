@@ -25,9 +25,8 @@ import { areaWithin, sideHalf } from './stations.js'
  * same both ways up, held in a groove inside the halves by the squeeze of what
  * goes round them. The base doesn't touch the table.
  *
- * A round mold is squeezed by a ring that screws down. A rectangular one can't
- * be, so it has a frame that drops over it, and wedges pushed down between the
- * two. See stations.js for how both shapes are described.
+ * A round mold is squeezed by a ring that screws down, or by bulldog clips or printed clamps over fins at the joins, see FIN. A rectangular one can't have a ring.
+ * See stations.js for how both shapes are described.
  *
  * This folder uses the geometry of the dice, but nothing from the dice case, so
  * that it could move elsewhere.
@@ -59,20 +58,28 @@ export const LEAST_SIDE = Math.ceil(THINNEST + KEY_REACH)
 export const LUG_OUT = 15.5 // the same where the two halves of a split ring join, from the outside of the halves (mm)
 export const RING_OUT = 8.3 // from the outside of the halves to the outside of the screw ring (mm)
 const LEAST_RADIUS = 20 // so that there is room for the thread (mm)
-const CORNER = 8, LEAST_FLAT = 11 // of a rectangular mold: the radius of its corners, and half the shortest straight side, with room for a wedge and marks (mm)
+const CORNER = 8, LEAST_FLAT = 11 // of a rectangular mold: the radius of its corners, and half the shortest straight side, with room for the fins and marks (mm)
 /**
- * The frame of a rectangular mold, in mm: the heights it goes between, how much room there is round the halves, and how far out it
- * goes. In the middle of each side, or twice on a long one, it has a slot for a wedge: `wide`, `least` deep at the bottom, and
- * deeper by `slope` for each mm up. That is shallow enough for a wedge to stay where it is pushed.
+ * The fins of a mold that is held by bulldog clips or by printed clamps, in mm. They are the same for both, so that one can be used in place of the
+ * other. There is one on each side of both joins, which `reach` out and stop `under` the brim. Each is `thick` at the top, and thicker by `taper` for
+ * each mm down, which is shallow enough for a clamp to stay where it is pushed. The outer edge has a square `lip`, `edge` wide, that a clamp hooks
+ * behind, and the top is chamfered by `lead` to guide one on. The halves are thicker by `rib` at the foot, to keep them stiff.
+ * Two together are at most about 10 mm. Clips sold as 41 mm hold about 19 mm of paper, 32 mm ones 16 and 19 mm ones 8 to 10, so 25 mm ones should have room.
  */
-export const FRAME = { from: 9, to: 27, room: 0.5, out: 10.5, wide: 24, least: 2, slope: 0.1, longest: 110 }
-/** The wedges, in mm: where their lower end and head are when they first touch, and the size of the head. They can go down by 5 more. */
-export const WEDGE = { from: 15, head: 33, high: 3, out: 8, room: 0.6 }
-/** The wedges of a rectangular mold: [{ side, along, wide }] */
-export const wedgePlaces = flat => [0, 1, 2, 3].flatMap(side => {
-  const half = sideHalf(flat, side), wide = Math.min(FRAME.wide, 2 * half - 2)
-  return (2 * half > FRAME.longest ? [-half / 2, half / 2] : [0]).map(along => ({ side, along, wide }))
-})
+export const FIN = { thick: 2.5, taper: 0.025, reach: 16, lip: 0.9, edge: 2.5, lead: 1, under: 3, rib: 3 }
+/** The clips there are to choose from, by their width (mm) */
+export const CLIP_SIZES = [41, 25]
+/**
+ * The clamps, one at each join, in mm: how thick the `arm`s are, how far `short` of the wall they stop, clear of the foot, the `room` between the
+ * back and the fins, how high `above` the table one is when it first touches them, and the `slack` round the lip.
+ */
+export const CLAMP = { arm: 9, short: 4, room: 0.5, above: 10, slack: 0.4 }
+/** How thick each fin is at a height, without its lip */
+export const finThick = ({ top }, y) => FIN.thick + FIN.taper * (top - FIN.under - y)
+/** How far a clip has to open (mm) */
+export const finPair = plan => 2 * (finThick(plan, -plan.legs) + FIN.lip)
+/** How many clips or clamps go down each join, one above the other */
+export const clipsEach = ({ legs, top, clipWide, isClamped }) => isClamped ? 1 : Math.max(1, Math.floor((legs + top - FIN.under) / (clipWide + 2)))
 /** The keys of a rectangular mold, one in the middle of each side: [{ side, long }], in mm at their tips. The one on +z is widest. */
 const keysOf = flat => {
   const widest = Math.min(50, 1.2 * flat[0])
@@ -220,16 +227,16 @@ function keysVolume({ radius, flat, keys, inset, keyHigh }, upTo = Infinity) {
  * Lay out a mold for some dice.
  *
  * @param {Array}  dice      as from getSetDice
- * @param {object} settings  shape is 'round' or 'rectangle'. The rest are in mm: { side: silicone round the outside, between: dice, beyond: the tallest die, capPercent: thickness of the cap as a percentage of the bottom half's, though never less than LEAST_HALF,
- *   gap: in the thread and between parts, potDiameter, potHeight: inside of a pressure pot, or 0 for none }
+ * @param {object} settings  shape is 'round' or 'rectangle', and hold 'printed' for a screw ring, 'clips' or 'clamps'. A rectangle has clips instead of a ring. The rest are in mm: { side: silicone round the outside, between: dice, beyond: the tallest die, capPercent: thickness of the cap as a percentage of the bottom half's, though never less than LEAST_HALF,
+ *   clipWide: width of the clips, one of CLIP_SIZES, gap: in the thread and between parts, potDiameter, potHeight: inside of a pressure pot, or 0 for none }
  * @param {object} ownSizes  { height, width } by id (mm), of real dice, measured with the highest number on top
  * @returns {object} radius is the inside of the mold, or of its corners, and flat half the length of its straight parts, see stations.js, depth the height of the bottom half, and top the brim, from where the dice stand.
  *   Each die has `place`, which takes a point on the die to where it goes. volumes are in ml. keyHigh is how high the keys stand on their ring, and legs how far down the halves reach. marks are the fill marks, see fillMarks. across and tall are the outside of it all, with across being its widest, and outer its size each way.
  */
 export function planMold(dice, settings, ownSizes = {}) {
-  const { side, between, beyond, potDiameter = 0, potHeight = 0, gap = 0.3 } = settings
+  const { side, between, beyond, potDiameter = 0, potHeight = 0, gap = 0.3, clipWide = 41 } = settings
   const stood = dice.map(d => standDie(d, ownSizes[d.id]))
-  const isRound = settings.shape !== 'rectangle'
+  const isRound = settings.shape !== 'rectangle', isClamped = settings.hold === 'clamps', isClipped = !isRound || isClamped || settings.hold === 'clips'
   const outlines = stood.map(d => d.silhouette), hard = stood.map(d => d.hard)
   const packed = isRound ? packRound(outlines, between, hard) : packRectangle(outlines, between, hard, side)
   const radius = isRound ? Math.max(LEAST_RADIUS, packed.radius + side) : Math.min(CORNER, side)
@@ -253,19 +260,30 @@ export function planMold(dice, settings, ownSizes = {}) {
   const shape = { radius, flat, keys, keyHigh, inset: isRound ? keyInset(radius, keyHigh) : flatInset(keys, keyHigh) }
   const area = areaWithin(flat, radius), inKeys = keysVolume(shape)
   const inDice = placed.reduce((sum, d) => sum + d.volume, 0)
-  const isSplit = isRound && 2 * (radius + WALL + RING_OUT) > BED - 6 // too wide a screw ring to print in one piece
-  const around = radius + WALL + (isRound ? isSplit ? LUG_OUT : RING_OUT : FRAME.out)
-  const across = 2 * (Math.hypot(...flat) + around), tall = legs + (isRound ? top : Math.max(top, WEDGE.head + WEDGE.high))
-  const outer = flat.map(v => 2 * (v + around))
+  const isSplit = isRound && !isClipped && 2 * (radius + WALL + RING_OUT) > BED - 6 // too wide a screw ring to print in one piece
+  const around = radius + WALL + (isClipped ? FIN.rib : isSplit ? LUG_OUT : RING_OUT)
+  const fins = isClipped ? flat[0] + radius + WALL + FIN.reach : 0 // how far out they go from the middle
+  const ends = isClamped ? fins + CLAMP.room + CLAMP.arm : fins, thickest = finThick({ top }, -legs) + (isClamped ? CLAMP.arm : FIN.lip)
+  const across = 2 * Math.max(Math.hypot(...flat) + around, Math.hypot(ends, thickest)), tall = legs + top
+  const outer = flat.map((v, i) => 2 * Math.max(v + around, i ? 0 : ends))
   const volumes = { body: (area * depth - inDice - inKeys) / 1000, cap: (area * cap + inKeys) / 1000 }
   return {
-    ...shape, isRound, depth, top, cap, gap, dice: placed, across, outer, tall, volumes, legs,
+    ...shape, isRound, isClipped, isClamped, clipWide, depth, top, cap, gap, dice: placed, across, outer, tall, volumes, legs,
     marks: fillMarks(shape, { depth, top, dice: placed, volumes }),
-    isSplit, tooBig: (isRound ? 2 * (radius + EDGE.out) : Math.max(...outer)) > BED - 6, // the base can't be split, as silicone would get into the join
+    isSplit, tooBig: (!isClipped ? 2 * (radius + EDGE.out) : Math.max(2 * fins, 2 * (flat[0] + around), outer[1])) > BED - 6, // the base can't be split, as silicone would get into the join
     tooWide: potDiameter > 0 && across > potDiameter,
     tooTall: potHeight > 0 && tall > potHeight,
   }
 }
+
+/**
+ * A short, round mold without dice, to try the fit of the parts before printing a whole one. Its seam, the groove for its base and what
+ * holds it together are the same as in the real one, though lower, and tall enough for any clip.
+ */
+export const planFitTest = plan => ({
+  ...plan, radius: LEAST_RADIUS, flat: [0, 0], isRound: true, isSplit: false, keys: null, dice: [], marks: [],
+  legs: 5, depth: 15, top: plan.isClipped ? CLIP_SIZES[0] + FIN.under - 4 : 29,
+})
 
 /** The molds to make: one for all the dice, or one for each */
 export const planMolds = (dice, settings, ownSizes) =>

@@ -70,7 +70,7 @@ export function StartScreen({ onStep }) {
           <button className="start-set" onClick={() => setChoosing('mold')}>
             <span className="start-set-text">
               <strong>Cap mold for your own masters</strong>
-              <span>Print a frame for pouring a two-part silicone mold, and see how much silicone to mix.</span>
+              <span>Print the parts for pouring a two-part silicone mold, and see how much silicone to mix.</span>
             </span>
             <span className="start-lineup">
               {OWN_EXAMPLE.map(([type, shape]) => <DieDrawing key={type} diceType={type} diceShape={shape} />)}

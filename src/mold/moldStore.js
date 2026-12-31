@@ -4,9 +4,10 @@ import { THINNEST, LEAST_SIDE } from './moldPlan.js'
 
 // Sizes are in mm, except that capPercent is a percentage; see planMold. Zero for the pot means any size, and for the price that it isn't known.
 export const USUAL_MOLD = {
-  shape: 'round', layout: 'all', side: 13, between: 8, beyond: 5, capPercent: 100, gap: 0.3,
+  shape: 'round', hold: 'printed', clipWide: 41, layout: 'all', side: 13, between: 8, beyond: 5, capPercent: 100, gap: 0.3,
   label: '', labelHigh: 9, labelSpan: 150, // a stamp for the top of the silicone: its words, the height of a capital, and the widest mold it goes across
   potDiameter: 0, potHeight: 0,
+  format: '3mf', // of the exported files, or 'stl', which has no colors
   density: 1.1, price: 0, extra: 10, // of the silicone: g/ml, cost per kg, and how much more to mix (%)
 }
 
@@ -29,8 +30,8 @@ export const useMoldStore = create(set => ({
     return { settings }
   }),
   resetSizes: () => set(state => {
-    const { shape, label, labelHigh, labelSpan, potDiameter, potHeight, density, price, extra } = state.settings
-    const settings = { ...USUAL_MOLD, shape, label, labelHigh, labelSpan, potDiameter, potHeight, density, price, extra }
+    const { shape, hold, clipWide, format, label, labelHigh, labelSpan, potDiameter, potHeight, density, price, extra } = state.settings
+    const settings = { ...USUAL_MOLD, shape, hold, clipWide, format, label, labelHigh, labelSpan, potDiameter, potHeight, density, price, extra }
     store('mold', settings)
     return { settings }
   }),

@@ -1,4 +1,5 @@
 import { writeSTL, writeMeshes, toMesh } from './writeSTL.js'
+import { zipSync } from 'three/examples/jsm/libs/fflate.module.js'
 import { write3MF } from './write3MF.js'
 import { arrangeOnPlates } from './plate.js'
 import { downloadFile } from './downloadFile.js'
@@ -34,6 +35,27 @@ export async function exportPlates(solids, { plateWidth: width, plateDepth: dept
     await new Promise(r => setTimeout(r, 250)) // so that the browser doesn't swallow the next
   }
   return names
+}
+
+/**
+ * Each different part as an STL file of its own, resting on the bed: { name: contents }. Parts that are alike share one, whose name says how many to print.
+ * @param {Array} things  [{ kind, solid }], with the same solid for those that are alike
+ */
+export function partFiles(things, { plateWidth: width, plateDepth: depth, plateGap: gap }) {
+  const parts = new Map()
+  for (const { kind, solid } of things) parts.set(solid, { kind, solid, count: (parts.get(solid)?.count ?? 0) + 1 })
+  const all = [...parts.values()]
+  return Object.fromEntries(all.map(part => {
+    const same = all.filter(p => p.kind === part.kind), size = same.length > 1 ? ` size ${same.indexOf(part) + 1}` : ''
+    const [plate] = arrangeOnPlates([part.solid], { width, depth, gap })
+    return [`${part.kind}${size}${part.count > 1 ? `, print ${part.count}` : ''}.stl`.replace(/[\\/:*?"<>|]/g, '-'), new Uint8Array(writeMeshes(plate))]
+  }))
+}
+
+/** Download those in one ZIP file, as browsers ask about many downloads at once. Returns its name, in a list. */
+export async function exportParts(things, bed, name) {
+  downloadFile(zipSync(partFiles(things, bed)), `${name}, STL parts.zip`, 'application/zip')
+  return [`${name}, STL parts.zip`]
 }
 
 /** Things laid out on as few plates as possible, as the contents of a 3MF file for each. See exportThings. */

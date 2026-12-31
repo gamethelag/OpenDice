@@ -31,9 +31,11 @@ const INSET = 0.5  // from the edges of the bar to the rails (mm)
 const CLEAR = 3    // from the ends of the text to the rails, and at least that to the wall (mm)
 const REST = 10    // the least of the rails there is at each end (mm)
 
-const fontFrom = fonts => (fonts.find(f => f.name === 'Arimo') ?? fonts[0])?.font
-const boxOf = (font, text) => { const b = font.getPath(text, 0, 0, 100).getBoundingBox(); return [(b.x2 - b.x1) / 100, (b.y2 - b.y1) / 100] }
-const isIn = ([x, y], loop) => loop.reduce((is, [ax, ay], i) => {
+export const fontFrom = fonts => (fonts.find(f => f.name === 'Arimo') ?? fonts[0])?.font
+/** The width and height of some text, for each mm of its size */
+export const boxOf = (font, text) => { const b = font.getPath(text, 0, 0, 100).getBoundingBox(); return [(b.x2 - b.x1) / 100, (b.y2 - b.y1) / 100] }
+/** Whether a point is in a loop */
+export const isIn = ([x, y], loop) => loop.reduce((is, [ax, ay], i) => {
   const [bx, by] = loop[(i + 1) % loop.length]
   return (ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax ? !is : is
 }, false)

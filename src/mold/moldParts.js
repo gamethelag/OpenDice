@@ -1,7 +1,8 @@
 import * as jscad from '@jscad/modeling'
 import { ShapeUtils } from 'three'
-import { buildTextShape } from '../modeling/TextEmbosser.js'
+import { buildTextShape, textLoops } from '../modeling/TextEmbosser.js'
 import { BED, WALL, LUG_OUT, EDGE, KEYS, FRAME, WEDGE, wedgePlaces, keyInside, baseOver } from './moldPlan.js'
+import { fontFrom, boxOf, isIn } from './labelStamp.js'
 import { at, onSide, roundRectangle, outAt } from './stations.js'
 
 /*
@@ -32,6 +33,12 @@ const MARK = { deep: 0.4, long: 14 } // the marks for how much silicone is in, i
 const NUMBER = { high: 4, room: 1.2, behind: 1.4 } // the amounts beside them: their height, how far they are from the mark, and how much wall is worked on to cut them (mm)
 const THREAD = { pitch: 4, starts: 2, high: 1.5, from: 14, to: 26, ringFrom: 16.5 } // two starts, so that both halves are the same (mm)
 const CONE = { slope: 0.25, from: 5, to: 13, least: 1.9 } // how much wider it gets for each mm down, and its narrowest, out from the wall (mm)
+/** The line round each die on the base, in mm: its distance from the die as seen from above, so that it shows while the die is put down, and its width and depth */
+export const OUTLINE = { room: 0.4, wide: 1.2, deep: 0.6 }
+/** The kind of die inside it, in mm: the height of its letters at most, and at least or they are left out, and how far they stay from the outline of the die */
+export const KIND = { high: 7, least: 2.5, clear: 1 }
+/** What the mold is printed in, and the lines round the dice */
+export const MOLD_COLORS = [{ name: 'Mold', hex: '#DFE4EE' }, { name: 'Dice outlines', hex: '#E8590C' }]
 const RING_TOP = 28, RING_WALL = 7.6, GRIP = 6.5, BUMP = 0.7 // the ring's height, and how far its outside and the grip of the halves are from the wall (mm)
 const SHOULDER = 3 // top of the grip, 2 mm under the ring to leave it room to tighten (mm)
 
@@ -356,18 +363,88 @@ export function buildKeyRing({ radius: r, keyHigh: high, inset, flat, keys }) {
   return geom3.create(sweep(angles.flatMap(d => both({ angle: d * Math.PI / 180 }, inKey((d - 0.01 + 360) % 360), inKey(d + 0.01))), true))
 }
 
+/** A line at a distance out from a convex outline, round at its corners. Those at different distances have matching points. */
+function lineRound(outline, out) {
+  const facing = outline.map(([x, z], i) => { const [x2, z2] = outline[(i + 1) % outline.length]; return Math.atan2(x - x2, z2 - z) })
+  return outline.flatMap(([x, z], i) => {
+    const from = facing.at(i - 1), turn = ((facing[i] - from) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI), steps = Math.ceil(turn / (Math.PI / 12))
+    return Array.from({ length: steps + 1 }, (_, k) => from + turn * k / steps).map(a => [x + out * Math.cos(a), z + out * Math.sin(a)])
+  })
+}
+/** The kind of a die in the middle of its outline, as loops of [x, z], to be read from above with x to the right */
+function kindLoops({ label, silhouette }, font) {
+  if (!font) return []
+  let area = 0, middle = [0, 0]
+  silhouette.forEach(([x, z], i) => {
+    const [u, v] = silhouette[(i + 1) % silhouette.length], a = x * v - u * z
+    area += a
+    middle = [middle[0] + a * (x + u) / 3, middle[1] + a * (z + v) / 3]
+  })
+  middle = middle.map(v => v / area)
+  const room = Math.min(...silhouette.map(([x, z], i) => { // to its nearest side
+    const [u, v] = silhouette[(i + 1) % silhouette.length]
+    return ((u - x) * (middle[1] - z) - (v - z) * (middle[0] - x)) / Math.hypot(u - x, v - z)
+  }).filter(Number.isFinite))
+  const tall = boxOf(font, 'H')[1], size = Math.min(KIND.high / tall, 2 * (room - KIND.clear) / Math.hypot(...boxOf(font, label)))
+  if (size * tall < KIND.least) return []
+  const { loops } = textLoops({ text: label, size }, font), all = loops.flat()
+  const [cx, cy] = [0, 1].map(k => (Math.min(...all.map(p => p[k])) + Math.max(...all.map(p => p[k]))) / 2)
+  return loops.map(loop => loop.map(([x, y]) => [middle[0] + x - cx, middle[1] - y + cy]))
+}
+
+/** What is on the top of the base within the outside of each line, as areas: { edge, holes }, `colored` or `plain` */
+function topAreas({ dice }, fonts) {
+  const font = fontFrom(fonts)
+  return dice.map(die => {
+    const [inside, outside] = [OUTLINE.room, OUTLINE.room + OUTLINE.wide].map(out => lineRound(die.silhouette, out))
+    const loops = kindLoops(die, font), depth = loops.map((loop, i) => loops.filter((other, k) => k !== i && isIn(loop[0], other)).length)
+    const areas = loops.map((edge, i) => ({ edge, holes: loops.filter((loop, k) => depth[k] === depth[i] + 1 && isIn(loop[0], edge)) }))
+    return {
+      outside,
+      colored: [{ edge: outside, holes: [inside] }, ...areas.filter((_, i) => depth[i] % 2 === 0)],
+      plain: [{ edge: inside, holes: loops.filter((_, i) => depth[i] === 0) }, ...areas.filter((_, i) => depth[i] % 2)],
+    }
+  })
+}
+/** An area as a flat surface at a height, facing up or down */
+function flatArea({ edge, holes }, y, isUp) {
+  const all = [edge, ...holes].flat(), vec = list => list.map(([x, y]) => ({ x, y, equals: q => q.x === x && q.y === y }))
+  return ShapeUtils.triangulateShape(vec(edge), holes.map(vec)).flatMap(ids => {
+    const [a, b, c] = ids.map(i => all[i]), up = (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1]) > 0
+    return triangle(...(up === isUp ? [a, b, c] : [a, c, b]).map(([x, z]) => [x, y, z]))
+  })
+}
+/** The upright sides of an area, from the top of the base to the bottom of its colored parts. They look out of the area, or into it. */
+const sidesOf = ({ edge, holes }, isInward) => [edge, ...holes].flatMap((loop, n) => {
+  const area = loop.reduce((sum, [x, z], i) => { const [u, v] = loop[(i + 1) % loop.length]; return sum + x * v - u * z }, 0)
+  const list = (area > 0) === ((n === 0) !== isInward) ? loop : [...loop].reverse()
+  return list.flatMap((p, i) => {
+    const q = list[(i + 1) % list.length], [a, b, c, d] = [[p[0], 0, p[1]], [q[0], 0, q[1]], [q[0], -OUTLINE.deep, q[1]], [p[0], -OUTLINE.deep, p[1]]]
+    return [...triangle(a, b, c), ...triangle(a, c, d)]
+  })
+})
+
+/** The lines round the dice and the kind of each, which fill the dips in the base in another color */
+export const buildOutlines = (plan, fonts = []) => geom3.create(topAreas(plan, fonts).flatMap(t => t.colored)
+  .flatMap(a => [...flatArea(a, 0, true), ...flatArea(a, -OUTLINE.deep, false), ...sidesOf(a, false)]))
+
 /**
- * The base, where it goes for the first pour, the same both ways up. Its edge is held by the groove in
- * the halves. It has to be plain: silicone under pressure pushes the tape into any dip, and a cap face that isn't level with
- * the silicone round it leaves a hollow in the cap that resin can't fill.
+ * The base, where it goes for the first pour. Its edge is held by the groove in
+ * the halves, and fits either way up. Its surface has to be plain: silicone under pressure pushes the tape into any dip, and a cap face
+ * that isn't level with the silicone round it leaves a hollow in the cap that resin can't fill. So the lines and letters that show where the
+ * dice go are set into it, level with the rest, and see-through tape goes over them. They only work printed together with it.
  */
-export function buildBase({ radius: r, isRound, flat }) {
+export function buildBase(plan, fonts = []) {
+  const { radius: r, isRound, flat } = plan
   const { thick, out } = EDGE
   const stations = isRound ? Array.from({ length: SEGMENTS / 2 }, (_, i) => ({ angle: 4 * Math.PI * i / SEGMENTS })) : roundRectangle(flat)
   const loop = (radius, y) => stations.map(station => at([radius, y], station))
   const levels = [loop(r, -thick), loop(r + out, out - thick), loop(r + out, 0)]
+  const tops = topAreas(plan, fonts), colored = tops.flatMap(t => t.colored)
   return geom3.create([
-    poly3.create(levels[0]), poly3.create([...levels.at(-1)].reverse()),
+    poly3.create(levels[0]), ...flatArea({ edge: levels.at(-1).map(([x, , z]) => [x, z]), holes: tops.map(t => t.outside) }, 0, true),
+    ...tops.flatMap(t => t.plain).flatMap(a => flatArea(a, 0, true)),
+    ...colored.flatMap(a => [...flatArea(a, -OUTLINE.deep, true), ...sidesOf(a, true)]), // the dips
     ...[0, 1].flatMap(l => levels[l].map((p, i) => { const j = (i + 1) % levels[l].length; return poly3.create([p, levels[l + 1][i], levels[l + 1][j], levels[l][j]]) })),
   ])
 }
@@ -375,14 +452,16 @@ export function buildBase({ radius: r, isRound, flat }) {
 /** Turned by 45° on the bed, where something half round takes up least of its width */
 const diagonal = ([x, y, z]) => [(x - z) * Math.SQRT1_2, y, (x + z) * Math.SQRT1_2]
 
-/** Everything to print for a mold, one solid for each thing. All of it is used for both pours. */
+/** Everything to print for a mold: [{ name, solid, inlay }], where only the base has an inlay, see exportThings. All of it is used for both pours. */
 export function moldParts(plan, fonts) {
   const half = buildHalf(plan, fonts), wide = plan.isRound && 2 * (plan.radius + WALL + GRIP + BUMP) > BED - 6
   const body = wide ? moved(half, diagonal) : half
   const [ringHalf, ringKey] = plan.isSplit ? [moved(buildRingHalf(plan), diagonal), moved(buildRingKey(plan), baseOver)] : []
   const onItsSide = ([x, y, z]) => [x, z, -y] // where a wedge needs no supports, and is strongest
-  const ring = !plan.isRound ? [buildFrame(plan), ...wedgePlaces(plan.flat).map(w => moved(buildWedge(plan, { ...w, side: 0 }), onItsSide))]
-    : plan.isSplit ? [ringHalf, ringHalf, ringKey, ringKey] : [buildScrewRing(plan)]
-  // The base is printed upside down, so that the side the dice go on is against the bed, where it comes out smoothest
-  return [body, body, ...ring, moved(buildBase(plan), baseOver), buildKeyRing(plan)]
+  const named = (name, ...solids) => solids.map((solid, i) => ({ name: solids.length > 1 ? `${name} ${i + 1}` : name, solid }))
+  const ring = !plan.isRound ? [...named('Frame', buildFrame(plan)), ...named('Wedge', ...wedgePlaces(plan.flat).map(w => moved(buildWedge(plan, { ...w, side: 0 }), onItsSide)))]
+    : plan.isSplit ? [...named('Screw ring half', ringHalf, ringHalf), ...named('Ring join key', ringKey, ringKey)] : named('Screw ring', buildScrewRing(plan))
+  // The base is printed upside down, so that the side the dice go on is against the bed, where it comes out smoothest. The second color is only in its first layers.
+  const base = { name: 'Base', solid: moved(buildBase(plan, fonts), baseOver), inlay: { name: 'Dice outlines', solid: moved(buildOutlines(plan, fonts), baseOver) } }
+  return [...named('Mold half', body, body), ...ring, base, ...named('Key ring', buildKeyRing(plan))]
 }

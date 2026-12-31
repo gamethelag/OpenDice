@@ -1,4 +1,5 @@
-import { writeSTL, writeMeshes } from './writeSTL.js'
+import { writeSTL, writeMeshes, toMesh } from './writeSTL.js'
+import { write3MF } from './write3MF.js'
 import { arrangeOnPlates } from './plate.js'
 import { downloadFile } from './downloadFile.js'
 import { useDiceStore } from '../state/useDiceStore.js'
@@ -30,6 +31,33 @@ export async function exportPlates(solids, { plateWidth: width, plateDepth: dept
   for (const [i, meshes] of plates.entries()) {
     names.push(plates.length > 1 ? `${name}, plate ${i + 1} of ${plates.length}.stl` : `${name}, plate.stl`)
     downloadFile(writeMeshes(meshes, zStretch), names[i])
+    await new Promise(r => setTimeout(r, 250)) // so that the browser doesn't swallow the next
+  }
+  return names
+}
+
+/** Things laid out on as few plates as possible, as the contents of a 3MF file for each. See exportThings. */
+export function thingsTo3MF(things, colors, { bed, plateWidth: width, plateDepth: depth, plateGap: gap }) {
+  return arrangeOnPlates(things.map(t => t.solid), { width, depth, gap }).map(plate => write3MF(plate.map(({ index, place, ...mesh }) => {
+    const { name, inlay } = things[index], parts = [{ name, mesh, color: 0 }]
+    if (inlay) {
+      const { points, triangles } = toMesh(inlay.solid)
+      parts.push({ name: inlay.name, mesh: { points: points.map(place), triangles }, color: 1 })
+    }
+    return { name, parts }
+  }), colors, [bed / 2, bed / 2]))
+}
+
+/**
+ * Download things laid out on as few build plates as possible, one 3MF file for each. Returns the file names.
+ * @param {Array} things   [{ name, solid, inlay }], where inlay is { name, solid } for what fills the dips in it with the second color, if any
+ * @param {Array} colors   the two, see write3MF
+ */
+export async function exportThings(things, colors, plate, name) {
+  const files = thingsTo3MF(things, colors, plate), names = []
+  for (const [i, file] of files.entries()) {
+    names.push(files.length > 1 ? `${name}, plate ${i + 1} of ${files.length}.3mf` : `${name}, plate.3mf`)
+    downloadFile(file, names[i], 'model/3mf')
     await new Promise(r => setTimeout(r, 250)) // so that the browser doesn't swallow the next
   }
   return names

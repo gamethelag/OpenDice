@@ -14,7 +14,7 @@ import { LEAST_HALF, KEY_REACH, THINNEST, planMolds } from './moldPlan.js'
 const STEPS = {
   body: [
     'Stretch clear packing tape across the flat side of the key ring and trim it to the edge.',
-    'Working on something flat, set the ring on the base, tape side down. Stick each die to the tape where the picture shows it, lowest number down, and press it flat so that its face is level with the silicone.',
+    'Working on something flat, lay the base with its colored outlines facing up and set the ring on it, tape side down. The outlines show through the tape, with the kind of die in each. Stick each die down inside its own, lowest number down, as in the picture, and press it flat so that its face is level with the silicone.',
     'Wipe a little petroleum jelly along the tongues and grooves of the two halves to help seal the joins. Close the halves round the base and ring, then ^.',
     'Fill it to the line that runs all the way round inside, about @ mm over the tallest die, and let it cure.',
   ],
@@ -137,7 +137,7 @@ export function MoldStep({ onExportMold, onExportStamp, isBuilding, isExporting,
           <button className="btn btn-large" disabled={isBuilding || isExporting} onClick={() => onExportMold([plan], `${dieName(dice[index])}, cap mold`)}>Export only the {dieName(dice[index])}</button>
         )}
         {!exportResult?.isStamp && <p className={`status${exportResult?.error ? ' status-error' : ''}`} role="status">{exportResult?.message}</p>}
-        <p className="quiet">You get every part laid out for a 256 × 256 mm bed, with another file for each extra bed they need. Try a mold for one small die first, to check that it closes up tight on your printer.</p>
+        <p className="quiet">You get every part laid out for a 256 × 256 mm bed as a 3MF file, with another for each extra bed they need. The outlines and names of the dice are set to filament 2, and only the first few layers of the base use it. With a single filament they still print, but won&apos;t show. Try a mold for one small die first, to check that it closes up tight on your printer.</p>
       </section>
 
       <section className="panel-section support-group">

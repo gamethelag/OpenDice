@@ -51,17 +51,15 @@ export function layoutPlates(boxes, plate) {
   return best
 }
 
-/** Solids laid out on plates, as meshes to write: one list for each plate */
+/** Solids laid out on plates, as meshes to write: one list for each plate. Each also has its `index` in solids, and `place`, which moves a point of it to where it goes. */
 export function arrangeOnPlates(solids, plate) {
   const bounds = solids.map(s => jscad.measurements.measureBoundingBox(s))
   const boxes = bounds.map(([lo, hi]) => [hi[0] - lo[0], hi[2] - lo[2]])
   return layoutPlates(boxes, plate).map(items => items.map(({ index, turned, x, z }) => {
     const [lo, hi] = bounds[index]
     const [cx, cz] = [(lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2]
+    const place = ([a, b, c]) => (turned ? [x + (c - cz), b - lo[1], z - (a - cx)] : [x + (a - cx), b - lo[1], z + (c - cz)])
     const { points, triangles } = toMesh(solids[index])
-    return {
-      triangles,
-      points: points.map(([a, b, c]) => (turned ? [x + (c - cz), b - lo[1], z - (a - cx)] : [x + (a - cx), b - lo[1], z + (c - cz)])),
-    }
+    return { index, place, triangles, points: points.map(place) }
   }))
 }

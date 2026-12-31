@@ -479,11 +479,11 @@ export class ThreeScene {
         object.applyMatrix4(new THREE.Matrix4().makeBasis(x, y, z).setPosition(at))
         group.add(object)
       }
-      for (const [solid, place] of [[what.tray, what.placeTray ?? (p => p)], [what.lid, what.placeLid ?? (p => p)], [what.ring, what.placeRing ?? (p => p)], ...(what.pieces ?? []).map(p => [p.solid, p.place])]) {
+      for (const [solid, place, color] of [[what.tray, what.placeTray ?? (p => p)], [what.lid, what.placeLid ?? (p => p)], [what.ring, what.placeRing ?? (p => p)], ...(what.pieces ?? []).map(p => [p.solid, p.place, p.color])]) {
         if (!solid) continue
         const [shape, outline] = drawingOf(solid, () => [buildSimpleThreeGeometry(solid), outlineOf(solid, 35, what.isTidy)])
         put(new THREE.Mesh(shape, new THREE.MeshStandardMaterial({
-          color: solid !== what.tray && solid !== what.lid ? 0xdfe4ee : 0x8d95a5, roughness: 0.85, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+          color: color ?? (solid !== what.tray && solid !== what.lid ? 0xdfe4ee : 0x8d95a5), roughness: 0.85, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
         })), place)
         put(new THREE.LineSegments(outline, new THREE.LineBasicMaterial({ color: 0x23272f })), place)
       }

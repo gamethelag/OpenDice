@@ -8,7 +8,7 @@ import { planStamp, stampFits, buildStamp } from './labelStamp.js'
 import { useMoldStore } from './moldStore.js'
 import { planMolds, blockOver, baseOver, explode, EDGE } from './moldPlan.js'
 import { at, roundRectangle } from './stations.js'
-import { buildHalf, otherHalf, ringPieces, buildKeyRing, buildBase } from './moldParts.js'
+import { buildHalf, otherHalf, ringPieces, buildKeyRing, buildBase, buildOutlines, MOLD_COLORS } from './moldParts.js'
 
 const pause = ms => new Promise(r => setTimeout(r, ms))
 
@@ -24,7 +24,11 @@ function kept(key, build) {
 function partsOf(plan, fonts) {
   const { radius, flat, keys, inset, keyHigh, isRound, isSplit, depth, top, gap, legs, marks } = plan
   const key = JSON.stringify([radius, flat, keys, inset, keyHigh, isRound, isSplit, depth, top, gap, legs, marks, fonts.length])
-  return kept(key, () => ({ half: buildHalf(plan, fonts), ring: ringPieces(plan), base: buildBase(plan), keyRing: buildKeyRing(plan) }))
+  const base = JSON.stringify(['base', radius, flat, isRound, plan.dice.map(d => [d.label, d.silhouette]), fonts.length]) // it shows where the dice go
+  return {
+    ...kept(key, () => ({ half: buildHalf(plan, fonts), ring: ringPieces(plan), keyRing: buildKeyRing(plan) })),
+    ...kept(base, () => ({ base: buildBase(plan, fonts), outlines: buildOutlines(plan, fonts) })),
+  }
 }
 
 /** While active, shows the mold in the view as it is for one of its two pours. Plain dice appear first, then their numbers. */
@@ -52,7 +56,7 @@ export function useMoldPreview({ active, showCase, loadedFonts }) {
       const raise = by => ([x, y, z]) => [x, y + by, z]
       const turn = pour === 'cap' ? baseOver : p => p
       const over = pour === 'cap' ? blockOver(plan) : p => p
-      const { half, ring, base, keyRing } = partsOf(plan, loadedFonts)
+      const { half, ring, base, outlines, keyRing } = partsOf(plan, loadedFonts)
       const label = pour === 'cap' && planStamp(settings, loadedFonts)
       const stamp = label && !label.problem && stampFits(label, plan) && kept(JSON.stringify(['stamp', label, loadedFonts.length]), () => buildStamp(label, loadedFonts))
       const { radius, depth } = plan
@@ -72,6 +76,7 @@ export function useMoldPreview({ active, showCase, loadedFonts }) {
         pieces: [
           ...ring.map((solid, i) => ({ solid, place: raise(apart.screw + (exploded && !plan.isRound && i > 0 ? 14 : 0)) })), // the wedges above their frame
           { solid: base, place: p => raise(apart.base)(turn(p)) },
+          { solid: outlines, place: p => raise(apart.base)(turn(p)), color: MOLD_COLORS[1].hex },
           { solid: keyRing, place: p => raise(apart.keys)(turn(p)) },
           ...(stamp ? [{ solid: stamp, place: raise(apart.screw + plan.top) }] : []),
         ],

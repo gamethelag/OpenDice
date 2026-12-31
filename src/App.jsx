@@ -8,8 +8,8 @@ import { useCasePreview } from './hooks/useCasePreview.js'
 import { useSetView } from './hooks/useSetView.js'
 import { useMoldPreview } from './mold/useMoldPreview.js'
 import { useSolidRebuild } from './hooks/useSolidRebuild.js'
-import { exportDiceSTL, exportBlankSTL, buildDieToPrint, buildBlankToPrint, exportPlates, exportCaseSTL, exportHingeTestSTL, exportRingSTL } from './export/exportSTL.js'
-import { moldParts } from './mold/moldParts.js'
+import { exportDiceSTL, exportBlankSTL, buildDieToPrint, buildBlankToPrint, exportPlates, exportThings, exportCaseSTL, exportHingeTestSTL, exportRingSTL } from './export/exportSTL.js'
+import { moldParts, MOLD_COLORS } from './mold/moldParts.js'
 import { printedStamp } from './mold/labelStamp.js'
 import { BED } from './mold/moldPlan.js'
 import { Layout } from './components/Layout.jsx'
@@ -249,14 +249,14 @@ export default function App() {
     }
   }
 
-  const exportMoldParts = async (build, name, isStamp) => {
+  const exportMoldParts = async (save, isStamp) => {
     if (isExporting) return
     setIsExporting(true)
     setExportResult(null)
     await new Promise(r => setTimeout(r, 30))
     try {
-      const bed = { plateWidth: BED - 6, plateDepth: BED - 6, plateGap: 4 }
-      const files = await exportPlates(build(), bed, name, 0)
+      const bed = { bed: BED, plateWidth: BED - 6, plateDepth: BED - 6, plateGap: 4 }
+      const files = await save(bed)
       setExportResult({ isStamp, message: `Downloaded ${files.join(' and ')}` })
     } catch (e) {
       console.error('Mold export failed:', e)
@@ -265,8 +265,11 @@ export default function App() {
       setIsExporting(false)
     }
   }
-  const handleExportMold = (plans, name) => exportMoldParts(() => plans.flatMap(p => moldParts(p, loadedFonts)), name, false)
-  const handleExportStamp = stamp => exportMoldParts(() => [printedStamp(stamp, loadedFonts)], `${stamp.text.replace(/[\\/:*?"<>|]/g, '-')}, label stamp`, true)
+  const handleExportMold = (plans, name) => exportMoldParts(bed => {
+    const things = plans.flatMap((p, i) => moldParts(p, loadedFonts).map(t => (plans.length > 1 ? { ...t, name: `${dieName(p.of[0])} ${i + 1}, ${t.name.toLowerCase()}` } : t)))
+    return exportThings(things, MOLD_COLORS, bed, name)
+  }, false)
+  const handleExportStamp = stamp => exportMoldParts(bed => exportPlates([printedStamp(stamp, loadedFonts)], bed, `${stamp.text.replace(/[\\/:*?"<>|]/g, '-')}, label stamp`, 0), true)
 
   return (
     <Layout

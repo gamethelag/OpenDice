@@ -13,7 +13,7 @@ export function SetBar({ onStep }) {
     return (
       <div className="set-offer">
         <span>Single die</span>
-        {dieSet?.owned && <button className="btn btn-small" onClick={() => openSetMember(dieSet.members[0].id)}>Go to your case</button>}
+        {dieSet?.owned && <button className="btn btn-small" onClick={() => openSetMember(dieSet.members[0].id)}>Go to your own dice</button>}
         {dieSet && !dieSet.owned
           ? <button className="btn btn-small" onClick={() => openSetMember(dieSet.members[0].id)}>Go to your set</button>
           : <button className="btn btn-small" onClick={openStart}>Make a set</button>}

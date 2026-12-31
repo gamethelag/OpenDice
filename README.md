@@ -34,6 +34,7 @@ A browser-based tool for designing and exporting 3D-printable dice. Customize ea
 - **Whole set view** — see every die of a set side by side at the same scale, and watch them change as you style them
 - **Matching cases** — set the outside size of a case, so that new ones match and stack with those you have, even if the dice differ slightly
 - **Case for dice you already have** — choose the dice, enter their measurements and print a case that fits, without designing a set
+- **Cap mold** — a round or rectangular mold for casting a two-part silicone mold of a set, a single die or masters you already have, as small as the dice allow. The same printed parts do both pours: two halves, a screw ring or a frame and wedges to squeeze them shut, with no other hardware, a plain base, and a key ring that lines up the two halves of the silicone, with one wide key that shows which way round they go, and slanted keys that hook them together. It works out how much silicone to mix for each pour, and numbered marks inside show roughly how many ml are in. Dice that are hard to pull out go near the edge, where silicone flexes more. A separate label stamp, which fits molds of different sizes, leaves your words in the top of the silicone. Make one mold for them all or one for each die, and check that it fits your pressure pot
 - **Matching blanks** — export a smaller, plain die to cast inside the finished one, set in by the engraving depth plus an extra 0.5 mm (adjustable)
 - **STL export** — binary STL download at the size you specify
 
@@ -74,9 +75,23 @@ The app opens on a single die. Choose **Make a set** to design several together 
 2. **Faces** — click a face on the die or in the grid, then change its text, font and finish, or add SVG artwork.
 3. **Supports** — turn on resin supports if you need them.
 4. **Export** — download one die or the whole set as STL files, or save to **My dice**. A set is saved as one entry under a name you choose, and opens with every die as you left it.
-5. **Case** (sets only) — see the set in its case, open or closed, and export the case for FDM printing. It is laid out for a 256 × 256 mm bed. Print it without supports, and try the fit test piece first.
+
+The buttons above the steps switch between the dice and other things to make for them:
+
+- **Case** (sets only) — see the set in its case, open or closed, and export the case for FDM printing. It is laid out for a 256 × 256 mm bed. Print it without supports, and try the fit test piece first.
 
 When making a set, switch between its dice with the row under the steps, and use **Add** at the end of the row to put in another. When making a single die, **Add to set** puts it in your set as it is, or starts a new one.
+
+### Making a cap mold
+
+Open **Cap mold** at the top of the panel, or choose **Cap mold for your own masters** on the *Make a set* screen. Print the parts in filament without supports. You also need clear packing tape, silicone and mold release. A groove in the halves holds the base, and the ring or frame squeezes them onto it. The step lists what to do for each of the two pours, and **Exploded view** pulls the parts apart to show how they go together:
+
+1. **Bottom half** — the dice are stuck to tape stretched across the key ring, where the picture shows them, on the flat base. The halves close round them (a round mold has a ring that screws down, and a rectangular one a frame with wedges pushed in), with a tongue and groove down each join to keep the silicone in, the ring screws down, and the silicone goes up to the line inside.
+2. **Top half** — take the block of silicone out, turn the base and key ring over so that the keys stand on the table, and stand the block on them with the dice on top. Close the halves round it again, brush on mold release and fill to the brim. If you have a label stamp, lay it across the brim, letters down, until the silicone cures.
+
+The top half forms the lowest number on each die, unless you choose another face. If the screw ring is too wide for a 256 mm bed, it comes in two halves with keys to join them.
+
+Try one small die first, to check that the ring screws down tight on your printer. The gap in the thread can be changed under **Fit of the printed parts**.
 
 ### Font formats
 
@@ -112,6 +127,7 @@ src/
 ├── export/           # STL export logic
 ├── geometry/         # Dice vertex/face tables and SVG path parser
 ├── hooks/            # React hooks (viewport, solid rebuild, face textures)
+├── mold/             # Cap molds: layout, printed parts and their screen
 ├── modeling/         # JSCAD solid builders and text/SVG embossers
 ├── state/            # Zustand store
 ├── styles/           # CSS

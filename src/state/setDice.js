@@ -7,7 +7,7 @@ export const DESIGN_FIELDS = ['sizeInMM', 'secondSize', 'd2Sides', 'd2Height', '
 export const setTitle = name => (/\bset\b/i.test(name.trim()) ? name.trim() : `${name.trim()} set`)
 
 /** What to call the set being made */
-export const setLabel = dieSet => (dieSet.owned ? 'case for your own dice' : setTitle(dieSet.name))
+export const setLabel = dieSet => (dieSet.owned ? 'own dice' : setTitle(dieSet.name))
 
 /** Name to offer when saving a set: "Crystal set, Caesar Dressing", with the font used most. Once saved, it keeps its name. */
 export function suggestSetName(dieSet, dice, fonts) {
@@ -62,3 +62,8 @@ export function getSetDice(state) {
       : state.designs[designKey(id, diceType, diceShape)]),
   }))
 }
+
+/** The dice to make a mold for: the whole set, or the single die being made */
+export const getMoldDice = state => getSetDice(state) ?? [{
+  id: 'single', diceType: state.diceType, diceShape: state.diceShape, ...Object.fromEntries(DESIGN_FIELDS.map(k => [k, state[k]])),
+}]

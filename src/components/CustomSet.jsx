@@ -5,7 +5,7 @@ import { DIE_SHAPES } from '../geometry/dieShapes.js'
 import { DieDrawing, DieTile } from './DieTile.jsx'
 import { FineTune } from './FineTune.jsx'
 
-/** Build a set from any mix of dice and styles, or choose the real dice that need a case */
+/** Build a set from any mix of dice and styles, or choose the real dice that need a case or mold */
 export function CustomSet({ owned = false, onCreate, onBack }) {
   const [dice, setDice] = useState([]) // [type, shape], as in DICE_SETS
   const add = more => setDice(list => [...list, ...more])
@@ -50,7 +50,7 @@ export function CustomSet({ owned = false, onCreate, onBack }) {
       <div className="custom-tray">
         <div className="custom-tray-inner">
           <button className="btn" onClick={onBack}>Back</button>
-          <div className="custom-chosen" role="group" aria-label={owned ? 'Dice for your case' : 'Dice in your set'}>
+          <div className="custom-chosen" role="group" aria-label={owned ? 'Your dice' : 'Dice in your set'}>
             {dice.length === 0 && <span className="quiet">Your dice will appear here</span>}
             {dice.map(([type, shape], i) => {
               const name = dieName({ diceType: type, diceShape: shape })

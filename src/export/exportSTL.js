@@ -23,13 +23,13 @@ export function buildBlankToPrint({ die, faces, extra, supportsEnabled, supportS
 
 export const exportBlankSTL = ({ filename, ...what }) => download(buildBlankToPrint(what), filename)
 
-/** Download finished dice or blanks laid out on as few build plates as possible, one file for each. Returns the file names. */
-export async function exportPlates(solids, { plateWidth: width, plateDepth: depth, plateGap: gap }, name) {
+/** Download solids laid out on as few build plates as possible, one file for each. Returns the file names. */
+export async function exportPlates(solids, { plateWidth: width, plateDepth: depth, plateGap: gap }, name, zStretch = useDiceStore.getState().zStretch) {
   const plates = arrangeOnPlates(solids, { width, depth, gap })
   const names = []
   for (const [i, meshes] of plates.entries()) {
     names.push(plates.length > 1 ? `${name}, plate ${i + 1} of ${plates.length}.stl` : `${name}, plate.stl`)
-    downloadFile(writeMeshes(meshes, useDiceStore.getState().zStretch), names[i])
+    downloadFile(writeMeshes(meshes, zStretch), names[i])
     await new Promise(r => setTimeout(r, 250)) // so that the browser doesn't swallow the next
   }
   return names

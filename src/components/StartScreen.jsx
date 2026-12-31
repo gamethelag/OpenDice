@@ -9,20 +9,21 @@ const OWN_EXAMPLE = [['d6', null], ['d10', null], ['d20', null]]
 const CUSTOM_EXAMPLE = [['d6', 'crystal'], ['d12', 'rhombic'], ['d10', 'stretched'], ['d20', null]]
 
 /** Make a whole set, ready-made or custom */
-export function StartScreen() {
+export function StartScreen({ onStep }) {
   const dieSet = useDiceStore(s => s.dieSet)
   const createSet = useDiceStore(s => s.createSet)
   const openSingleDie = useDiceStore(s => s.openSingleDie)
   const openSetMember = useDiceStore(s => s.openSetMember)
 
-  const [choosing, setChoosing] = useState(null) // 'custom', or 'own' for dice they already have
+  const [choosing, setChoosing] = useState(null) // 'custom', or 'case' or 'mold' for dice they already have
 
   const pick = set => {
     if (dieSet && !window.confirm(`Replace your ${setLabel(dieSet)}? Changes you haven't saved${dieSet.owned ? '' : ' to My dice'} will be lost.`)) return
     createSet(set)
+    if (set.owned) onStep(choosing)
   }
 
-  if (choosing) return <CustomSet key={choosing} owned={choosing === 'own'} onCreate={pick} onBack={() => setChoosing(null)} />
+  if (choosing) return <CustomSet key={choosing} owned={choosing !== 'custom'} onCreate={pick} onBack={() => setChoosing(null)} />
 
   return (
     <main className="start">
@@ -57,10 +58,19 @@ export function StartScreen() {
         </div>
         <h2 className="start-title start-title-small">Already have your dice?</h2>
         <div className="start-sets">
-          <button className="start-set" onClick={() => setChoosing('own')}>
+          <button className="start-set" onClick={() => setChoosing('case')}>
             <span className="start-set-text">
               <strong>Case for your own dice</strong>
               <span>Choose the dice you have, enter their sizes and print a case that fits them.</span>
+            </span>
+            <span className="start-lineup">
+              {OWN_EXAMPLE.map(([type, shape]) => <DieDrawing key={type} diceType={type} diceShape={shape} />)}
+            </span>
+          </button>
+          <button className="start-set" onClick={() => setChoosing('mold')}>
+            <span className="start-set-text">
+              <strong>Cap mold for your own masters</strong>
+              <span>Print a frame for pouring a two-part silicone mold, and see how much silicone to mix.</span>
             </span>
             <span className="start-lineup">
               {OWN_EXAMPLE.map(([type, shape]) => <DieDrawing key={type} diceType={type} diceShape={shape} />)}

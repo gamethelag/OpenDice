@@ -6,6 +6,13 @@ import { SUPPORT_COLORS } from './supportColors.js'
 import { FacePicker } from './FacePicker.js'
 import { createBanana } from './banana.js'
 
+// Disposing of what is in here only frees the graphics card's copy, which is made again when it is next shown
+const drawings = new WeakMap()
+const drawingOf = (solid, draw) => {
+  if (!drawings.has(solid)) drawings.set(solid, draw())
+  return drawings.get(solid)
+}
+
 export class ThreeScene {
   constructor(canvas) {
     this.canvas = canvas
@@ -451,9 +458,11 @@ export class ThreeScene {
     if (!this._camTargetPos) this.controls.update()
   }
 
-  /** Show a tray with dice in it instead of the die, or null to go back:
+  /** Show a case or mold with dice in it instead of the die, or null to go back:
    *  { tray, lid, placeLid, dice: [{ solid, place, classificationDescriptors }] }. The lid may be null, and stays where it is printed without placeLid.
-   *  Without a tray the dice stand by themselves, seen from the front, and onDie(index) is called when one is clicked. */
+   *  Without a tray the dice stand by themselves, seen from the front, and onDie(index) is called when one is clicked.
+   *  A mold also has pieces, [{ solid, place }], and silicone, which can be seen through. `isTidy` is as for outlineOf.
+   *  What is drawn for a solid is kept for as long as the solid is, so showing the same one again is quick. */
   showCase(what) {
     const before = this._case
     if (!what && !before) return
@@ -470,16 +479,16 @@ export class ThreeScene {
         object.applyMatrix4(new THREE.Matrix4().makeBasis(x, y, z).setPosition(at))
         group.add(object)
       }
-      for (const [solid, place] of [[what.tray, p => p], [what.lid, what.placeLid ?? (p => p)], [what.ring, what.placeRing ?? (p => p)]]) {
+      for (const [solid, place, color] of [[what.tray, what.placeTray ?? (p => p)], [what.lid, what.placeLid ?? (p => p)], [what.ring, what.placeRing ?? (p => p)], ...(what.pieces ?? []).map(p => [p.solid, p.place, p.color])]) {
         if (!solid) continue
-        const shape = buildSimpleThreeGeometry(solid)
+        const [shape, outline] = drawingOf(solid, () => [buildSimpleThreeGeometry(solid), outlineOf(solid, 35, what.isTidy)])
         put(new THREE.Mesh(shape, new THREE.MeshStandardMaterial({
-          color: solid === what.ring ? 0xdfe4ee : 0x8d95a5, roughness: 0.85, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+          color: color ?? (solid !== what.tray && solid !== what.lid ? 0xdfe4ee : 0x8d95a5), roughness: 0.85, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
         })), place)
-        put(new THREE.LineSegments(outlineOf(solid, 35), new THREE.LineBasicMaterial({ color: 0x23272f })), place)
+        put(new THREE.LineSegments(outline, new THREE.LineBasicMaterial({ color: 0x23272f })), place)
       }
       for (const [i, { solid, place, classificationDescriptors, allFaces }] of what.dice.entries()) {
-        const mesh = new THREE.Mesh(jscadToThreeGeometry(solid, classificationDescriptors), [
+        const mesh = new THREE.Mesh(drawingOf(solid, () => jscadToThreeGeometry(solid, classificationDescriptors)), [
           new THREE.MeshStandardMaterial({ color: this._dieColor, roughness: 0.4, metalness: 0.35, side: THREE.DoubleSide }),
           new THREE.MeshStandardMaterial({ color: this._engraveColor, roughness: 0.7, metalness: 0, side: THREE.DoubleSide }),
         ])
@@ -487,18 +496,24 @@ export class ThreeScene {
         put(mesh, place)
         if (!what.tray) put(createEdgesMesh(allFaces), place)
       }
+      if (what.silicone) {
+        put(new THREE.Mesh(buildSimpleThreeGeometry(what.silicone), new THREE.MeshStandardMaterial({
+          color: 0x7fc4d8, roughness: 0.5, transparent: true, opacity: 0.35, depthWrite: false,
+        })), p => p)
+      }
       const bounds = new THREE.Box3().setFromObject(group)
       group.userData.size = bounds.getSize(new THREE.Vector3()).length()
       if (!what.tray) group.userData.front = bounds.getSize(new THREE.Vector3())
       group.userData.onDie = what.onDie
       bounds.getCenter(group.position).negate() // the view turns about its middle
+      group.userData.view = what.view
       this._case = group
       this.scene.add(group)
     }
     this.canvas.style.cursor = ''
     this._applyCase()
     this._setZoomLimits()
-    if (!before || !what) this.resetView() // but keep the angle while its settings change
+    if (!before || !what || Boolean(before.userData.view) !== Boolean(what.view)) this.resetView() // but keep the angle while its settings change
   }
 
   /** The die, its outline and its supports are out of sight while a case is shown */
@@ -701,7 +716,7 @@ export class ThreeScene {
       this.camera.position.set(0, rise, 1).setLength(Math.min(far, this.controls.maxDistance))
     } else if (this._case) {
       const far = this._case.userData.size * Math.max(1, 1 / this.camera.aspect)
-      this.camera.position.set(0, far * 0.95, far * 0.85) // from above, to see into the pockets
+      this.camera.position.set(...(this._case.userData.view ?? [0, 0.95, 0.85]).map(v => v * far)) // from above, to see into the pockets
     } else this.camera.position.set(0, size * 0.4, size * 1.8)
     this.controls.update()
   }

@@ -15,6 +15,8 @@ import { BED, planCase, closedSize, planHingeTest, buildCase } from '../src/mode
 import { startHistory, undo, redo, endStep, useHistory } from '../src/state/history.js'
 import { makeBackup } from '../src/state/libraryFile.js'
 import { arrangeOnPlates, layoutPlates } from '../src/export/plate.js'
+import { thingsTo3MF, partFiles } from '../src/export/exportSTL.js'
+import { unzipSync, strFromU8 } from 'three/examples/jsm/libs/fflate.module.js'
 import { checkPrint, widthsOf } from '../src/modeling/printCheck.js'
 import { buildPathsShape } from '../src/modeling/SVGEmbosser.js'
 import { resinFor } from '../src/modeling/resinUse.js'
@@ -23,6 +25,12 @@ import { GT_LOGO } from '../src/gtLogo.js'
 import { lidMark } from '../src/modeling/caseMarks.js'
 import { closeLid } from '../src/modeling/caseLid.js'
 import { buildRing, ringSize, ringOnLid, clearOfRing } from '../src/modeling/caseRing.js'
+import { planFitTest, planMold, planMolds, blockOver, baseOver, explode, keyInset, keyInside, THINNEST, LEAST_SIDE, EDGE, KEYS, WALL, FIN, finPair, CLIP_SIZES, CLAMP, finThick, clipsEach } from '../src/mold/moldPlan.js'
+import { block } from '../src/modeling/blocks.js'
+import { STAMP, planStamp, stampFits, buildStamp, printedStamp } from '../src/mold/labelStamp.js'
+import { at, outAt, roundRectangle } from '../src/mold/stations.js'
+import { moved, fitTestParts, moldParts, buildHalf, buildScrewRing, buildRingHalf, buildRingKey, otherHalf, buildKeyRing, buildBase, buildOutlines, clipShapes, buildClamp, ringPieces, OUTLINE, KIND, MOLD_COLORS, ringInside, bodyOutside } from '../src/mold/moldParts.js'
+import { outlineAround } from '../src/geometry/outlineAround.js'
 import { DICE_SETS } from '../src/geometry/diceSets.js'
 import { lineUp } from '../src/geometry/lineUp.js'
 import { buildSupportShapes, unionSupports } from '../src/modeling/supports/buildAllSupports.js'
@@ -1382,5 +1390,595 @@ export function checkLidMarks(font) {
     }
     need(!stray, `the preview has ${stray} stray lines on the lid`)
   }
+  return problems
+}
+
+/** The screw ring clears the halves all the way down, and squeezes them by its cone alone */
+function checkThread(problems) {
+  for (const gap of [0.1, 0.3, 0.6]) {
+    for (const [turn, least, most] of [[0, -1e-9, 1e-6], [0.05, 0.05, 0.12], [0.5, Math.min(gap, 0.4) - 0.02, 2], [1.2, Math.min(gap, 0.4) - 0.02, 3]]) {
+      let closest = Infinity
+      for (let y = 5; y <= 28; y += 0.1) for (let a = 0; a < 360; a += 3) {
+        const angle = a * Math.PI / 180, up = 8 * turn // it climbs 8 mm a turn, anticlockwise from above
+        if (y - up < 5 || y - up > 28) continue
+        closest = Math.min(closest, ringInside(angle + 2 * Math.PI * turn, y - up, gap) - bodyOutside(angle, y))
+      }
+      if (closest < least || closest > most) problems.push(`with a gap of ${gap} mm and ${turn} turns up, the ring is ${closest.toFixed(3)} mm from the halves`)
+    }
+    // Pushed straight up, it is held by the thread
+    let held = Infinity
+    for (let y = 16; y <= 26; y += 0.1) for (let a = 0; a < 360; a += 3) held = Math.min(held, ringInside(a * Math.PI / 180, y - 2, gap) - bodyOutside(a * Math.PI / 180, y))
+    if (held > gap - 1) problems.push('the thread does not hold the ring')
+  }
+}
+
+/** The lines round the dice: they fill the dips in the base exactly, go round each die clear of it and of the rest, and are in the file as another color */
+function checkOutlines(need, plan, base, font) {
+  const lines = buildOutlines(plan, [font]), mesh = toMesh(lines), inBase = geom3.toPolygons(base).flatMap(p => poly3.toPoints(p))
+  need(!openEdges(mesh.triangles) && measureVolume(lines) > 0, 'the dice outlines are not closed')
+  // Together they are a plain plate, as thick as the edge all over
+  const { radius: r } = plan, { thick, out } = EDGE
+  const loop = by => { const list = (plan.isRound ? Array.from({ length: 120 }, (_, i) => ({ angle: i * Math.PI / 60 })) : roundRectangle(plan.flat)).map(s => at([by, 0], s)); return Math.abs(list.reduce((sum, [x, , z], i) => { const [u, , v] = list[(i + 1) % list.length]; return sum + x * v - u * z }, 0)) / 2 }
+  const [low, high, middle] = [loop(r), loop(r + out), loop(r + out / 2)]
+  const plate = high * (thick - out) + out * (low + high + 4 * middle) / 6
+  need(Math.abs(measureVolume(base) + measureVolume(lines) - plate) < 1e-3 * plate, `the base and outlines do not make a plain plate: ${(measureVolume(base) + measureVolume(lines)).toFixed(0)} of ${plate.toFixed(0)} mm³`)
+  const heights = mesh.points.map(p => p[1])
+  need(Math.max(...heights) < 1e-9 && Math.abs(Math.min(...heights) + OUTLINE.deep) < 1e-9 && inBase.every(p => p[1] < 1e-9), 'the dice outlines are not level with the base')
+  // Every corner of them is the right distance from its own die, and well clear of the others and of the key ring
+  const off = ([x, z], shape) => {
+    const near = Math.min(...shape.map(([a, b], i) => { const [c, d] = shape[(i + 1) % shape.length], [u, v] = [c - a, d - b], t = Math.max(0, Math.min(1, ((x - a) * u + (z - b) * v) / (u * u + v * v || 1))); return Math.hypot(x - a - t * u, z - b - t * v) }))
+    return shape.every(([a, b], i) => { const [c, d] = shape[(i + 1) % shape.length]; return (c - a) * (z - b) - (d - b) * (x - a) >= 0 }) ? -near : near
+  }
+  const corners = geom3.toPolygons(lines).flatMap(p => poly3.toPoints(p)).map(([x, , z]) => [x, z]), seen = plan.dice.map(() => 0), named = plan.dice.map(() => 0)
+  for (const p of corners) {
+    const from = plan.dice.map(d => off(p, d.silhouette)), least = Math.min(...from)
+    if (least < 0) { // the kind of die, within its outline
+      named[from.indexOf(least)]++
+      need(least < 0.01 - KIND.clear, 'the kind of a die is too near its outline')
+      continue
+    }
+    seen[from.indexOf(least)]++
+    need([OUTLINE.room, OUTLINE.room + OUTLINE.wide].some(v => Math.abs(least - v) < 0.01), `an outline is ${least.toFixed(2)} mm from its die`)
+    need(from.filter(v => v < OUTLINE.room + OUTLINE.wide + 0.3).length === 1, 'the outlines of two dice run together')
+    need(outAt(plan.flat, ...p) < keyInside(r, thick + plan.keyHigh) - 1, 'an outline is under the key ring')
+  }
+  need(seen.every(Boolean), 'a die has no outline')
+  need(named.every(Boolean), `no room for the kind of ${plan.dice.filter((_, i) => !named[i]).map(d => d.label).join(', ')}`)
+
+  // Without a second color there is nothing cut into it
+  const plain = buildBase(plan, [font], true)
+  need(!openEdges(toMesh(plain).triangles) && Math.abs(measureVolume(plain) - plate) < 1e-3 * plate && geom3.toPolygons(plain).every(p => poly3.toPoints(p).every(q => outAt(plan.flat, q[0], q[2]) > r - 0.01)), 'the base for an STL file is not plain')
+  if (plan.tooBig) return
+  const alone = moldParts(plan, [font], true), stls = Object.entries(partFiles(alone, { plateWidth: 250, plateDepth: 250, plateGap: 4 }))
+  need(alone.every(t => !t.inlay), 'an STL file would lose the outlines')
+  need(stls.length === new Set(alone.map(t => t.solid)).size && stls.reduce((sum, [name]) => sum + +(name.match(/print (\d+)/)?.[1] ?? 1), 0) === alone.length, `the STL files are ${stls.map(f => f[0]).join('; ')} for ${alone.length} parts`)
+  for (const [name, { buffer }] of stls) {
+    const view = new DataView(buffer), count = view.getUint32(80, true)
+    let low = Infinity, volume = 0
+    for (let t = 0; t < count; t++) {
+      const [a, b, c] = [0, 1, 2].map(k => [0, 1, 2].map(i => view.getFloat32(96 + t * 50 + k * 12 + i * 4, true)))
+      low = Math.min(low, a[2], b[2], c[2])
+      volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
+    }
+    need(Math.abs(low) < 1e-4 && alone.some(t => name.startsWith(t.kind) && Math.abs(measureVolume(t.solid) - volume) < 0.01 * volume), `${name} is not on the bed, or not the part it says`)
+  }
+  const things = moldParts(plan, [font]), files = thingsTo3MF(things, MOLD_COLORS, { bed: 256, plateWidth: 250, plateDepth: 250, plateGap: 4 })
+  let items = 0, colored = 0
+  for (const file of files) {
+    const inside = unzipSync(file), model = strFromU8(inside['3D/3dmodel.model']), settings = strFromU8(inside['Metadata/model_settings.config'])
+    items += model.match(/<item /g).length
+    for (const [, id, index, body] of model.matchAll(/<object id="(\d+)"[^>]*pindex="(\d)"[^>]*>(.*?)<\/object>/g)) {
+      const points = [...body.matchAll(/<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"/g)].map(m => m.slice(1).map(Number)), triangles = [...body.matchAll(/v1="(\d+)" v2="(\d+)" v3="(\d+)"/g)].map(m => m.slice(1).map(Number))
+      need(points.every(([x, y, z]) => x > 2.9 && x < 253.1 && y > 2.9 && y < 253.1 && z > -1e-4), 'the file has something off the bed')
+      need(!openEdges(triangles) && triangles.flat().every(i => i < points.length), 'the file has an open mesh')
+      const volume = triangles.reduce((sum, ids) => { const [a, b, c] = ids.map(i => points[i]); return sum + (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6 }, 0)
+      need(volume > 0, 'the file has something inside out')
+      if (index === '1') {
+        colored++
+        need(Math.abs(volume - measureVolume(lines)) < 0.01 * volume && points.every(p => p[2] < OUTLINE.deep + 1e-4), 'the outlines in the file are not against the bed')
+      }
+      need(new RegExp(`<part id="${id}"[^>]*>(?:(?!</part>).)*key="extruder" value="${+index + 1}"`).test(settings), 'the file has the wrong filament for something')
+    }
+  }
+  need(items === things.length && colored === 1, `the files have ${items} of ${things.length} parts, and ${colored} with outlines`)
+}
+
+/** A mold held by clips, or by clamps if `clipWide` is 0: the same inside as any other, with fins that meet at the joins, are flat, and are as thick as the clips can take */
+function checkClips(problems, dice, usual, font, shape) {
+  for (const clipWide of [...CLIP_SIZES, 0]) for (const side of [LEAST_SIDE, 20]) {
+    const settings = { ...usual, shape, side }, plain = planMold(dice, settings), plan = planMold(dice, { ...settings, hold: clipWide ? 'clips' : 'clamps', clipWide })
+    const need = (ok, message) => { if (!ok) problems.push(`${shape} mold for ${dice.length} with ${clipWide || 'no'} mm clips, ${side} mm: ${message}`) }
+    const { radius, flat, legs, top } = plan, half = buildHalf(plan, [font]), other = buildHalf(plain, [font]), mesh = toMesh(half)
+    need(!openEdges(mesh.triangles) && measureVolume(half) > 0, 'the half is not closed')
+    // Areas at some heights, which are only right if no part of it overlaps itself, and whether each point is in it once or not at all
+    const cut = y => mesh.triangles.flatMap(ids => {
+      const points = ids.map(i => mesh.points[i]), on = points.flatMap((a, i) => { const b = points[(i + 1) % 3]; if ((a[1] < y) === (b[1] < y)) return []; const t = (y - a[1]) / (b[1] - a[1]); return [{ x: a[0] + t * (b[0] - a[0]), z: a[2] + t * (b[2] - a[2]), isUp: b[1] > a[1] }] })
+      return on.length === 2 ? [on[0].isUp ? on : [on[1], on[0]]] : []
+    })
+    const ways = new Set()
+    for (const y of [-legs + 0.3, -legs + 2, 1.37, 8.13, top / 2 + 0.21, top - FIN.under - 0.4, top - 1.1]) {
+      const lines = cut(y), reach = radius + WALL + FIN.reach + flat[0], ends = new Map()
+      for (const [a, b] of lines) for (const [p, n] of [[a, 1], [b, -1]]) { const k = `${p.x.toFixed(3)},${p.z.toFixed(3)}`; ends.set(k, (ends.get(k) ?? 0) + n) }
+      for (let x = -reach - 1.013; x < reach + 2; x += 3.77) for (let z = -3.019; z < flat[1] + radius + 20; z += 1.31) {
+        const wound = lines.reduce((sum, [a, b]) => ((a.z > z) === (b.z > z) || x > a.x + (b.x - a.x) * (z - a.z) / (b.z - a.z) ? sum : sum + (b.z > a.z ? 1 : -1)), 0)
+        ways.add(wound)
+        const isFin = Math.abs(x) > radius + flat[0] + WALL + FIN.rib + 0.2 && Math.abs(x) < reach - 0.2 && z > 0.05 && z < finThick(plan, y) - 0.05 && y < top - FIN.under - FIN.lead
+        if (isFin && !wound) need(false, `there is a hole in a fin at ${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}`)
+      }
+    }
+    need(ways.size === 2 && ways.has(0) && [...ways].every(w => Math.abs(w) < 2), `it overlaps itself: ${[...ways]}`)
+    // Nothing sticks out of the fins, so that clips slide on, and only the tongue goes past the join
+    const corners = mesh.points, out = p => outAt(flat, p[0], p[2])
+    need(corners.every(p => p[2] > -1e-6 || (p[2] > -1.61 && out(p) > radius && out(p) < radius + WALL + 3)), 'something is in the way of the other half')
+    const fin = corners.filter(p => Math.abs(p[0]) > flat[0] + radius + WALL + FIN.rib + 0.5)
+    need(fin.length && fin.every(p => p[2] < finThick(plan, p[1]) + FIN.lip + 1e-6 && p[1] <= top - FIN.under + 1e-6), 'the fins are not flat')
+    need(Math.abs(Math.max(...fin.map(p => Math.hypot(p[0], p[2]))) - Math.max(...fin.map(p => Math.abs(p[0])))) < 1.5 && Math.abs(2 * Math.max(...fin.map(p => p[0])) + (clipWide ? 0 : 2 * (CLAMP.room + CLAMP.arm)) - plan.outer[0]) < 0.05, 'it is not as wide as it says')
+    // Inside, it is the same as one that isn't
+    const inside = solid => new Set(geom3.toPolygons(solid).flatMap(p => poly3.toPoints(p)).filter(p => out(p) < radius + 1e-4 && p[2] > finThick(plan, -legs) + 1).map(p => p[1].toFixed(2)))
+    const [a, b] = [inside(half), inside(other)]
+    need(a.size && [...b].every(y => a.has(y)), 'the inside is different')
+    const parts = moldParts(plan, [font])
+    need(ringPieces(plan).length === (clipWide ? 0 : 2) && parts.length === (clipWide ? 4 : 6), 'it has parts that it does not need')
+    const isTooWide = parts.some(t => { const [lo, hi] = measureBoundingBox(t.solid); return Math.max(hi[0] - lo[0], hi[2] - lo[2]) > 250 })
+    need(isTooWide === plan.tooBig, 'it is wrong about what fits the bed')
+    need(finPair(plan) < 11, `the fins are ${finPair(plan).toFixed(1)} mm thick together, too much for small clips`)
+    // It is the same mold whichever holds it
+    const swapped = buildHalf(planMold(dice, { ...settings, hold: clipWide ? 'clamps' : 'clips', clipWide: 25 }), [font])
+    need(JSON.stringify(geom3.toPolygons(swapped).map(p => poly3.toPoints(p))) === JSON.stringify(geom3.toPolygons(half).map(p => poly3.toPoints(p))), 'the clips and clamps need different halves')
+    if (!clipWide) {
+      // The clamp goes on from above, touches both fins, and is tight before it reaches the table
+      const clamp = buildClamp(plan), [lo, hi] = measureBoundingBox(clamp), bare = buildHalf(plan), halves = [bare, moved(bare, otherHalf)]
+      const into = (by, out = 0) => halves.map(s => measureVolume(jscad.booleans.intersect(moved(clamp, ([x, y, z]) => [x + out, y + by, z]), s)))
+      need(!openEdges(toMesh(clamp).triangles) && measureVolume(clamp) > 0, 'the clamp is not closed')
+      need(into(0.5).every(v => v < 0.01), 'the clamp does not go on')
+      need(into(0.5, 0.2).every(v => v < 0.01) && into(0.5, 1.5).every(v => v > 20), 'the clamp pulls off sideways')
+      // Put on a little to one side, its chamfer and those of the fins still guide it on
+      const start = top - FIN.under - lo[1] - 0.3, aside = halves.map(s => measureVolume(jscad.booleans.intersect(moved(clamp, ([x, y, z]) => [x, y + start, z + 1.2]), s)))
+      need(aside.every(v => v < 0.01), 'the chamfers do not guide the clamp on')
+      need(into(-3).every(v => v > 20), `the clamp does not get tight: ${into(-3).map(v => v.toFixed(1))}`)
+      need(lo[1] + legs > 9.9 && hi[1] < top - FIN.under && hi[1] - lo[1] > 0.7 * (legs + top), 'the clamp is the wrong height')
+      need(Math.abs(2 * hi[0] - plan.outer[0]) < 0.01 && 2 * Math.hypot(hi[0], hi[2]) < plan.across + 0.3 + 2 * CLAMP.arm, 'the clamp is wider than it says')
+      continue
+    }
+    const clips = clipShapes(plan)
+    need(clips.length === clipsEach(plan) && clips.every(c => { const [lo, hi] = measureBoundingBox(c); return Math.abs(hi[1] - lo[1] - clipWide) < 0.01 && lo[1] > -legs - 1e-6 && hi[1] < top }), 'the clips do not fit down the join')
+  }
+}
+/** Those for a set and for one die, of one shape */
+export function checkClipMolds(font, shape) {
+  const problems = []
+  useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null })
+  useDiceStore.getState().createSet({ name: 'Clipped', dice: DICE_SETS[0].dice })
+  const dice = getSetDice(useDiceStore.getState()), usual = { side: 13, between: 8, beyond: 5, capPercent: 100, layout: 'all', gap: 0.3 }
+  for (const list of [dice, dice.slice(0, 1)]) checkClips(problems, list, usual, font, shape)
+  // The fit test piece: closed parts that go together as those of a whole mold do
+  for (const [hold, clipWide] of [['clips', 41], ['clips', 25], ['clamps', 41], ...(shape === 'round' ? [['printed', 41]] : [])]) {
+    const need = (ok, message) => { if (!ok) problems.push(`${shape} fit test for ${hold} ${clipWide}: ${message}`) }
+    const real = planMold(dice, { ...usual, shape, hold, clipWide }), plan = planFitTest(real), parts = fitTestParts(plan), { intersect } = jscad.booleans
+    for (const { name, solid } of parts) need(!openEdges(toMesh(solid).triangles) && measureVolume(solid) > 0, `the ${name} is not closed`)
+    need(parts.map(p => p.kind).join() === { clips: 'Mold half,Mold half,Base', clamps: 'Mold half,Mold half,Clamp,Clamp,Base', printed: 'Mold half,Mold half,Screw ring,Base' }[hold], 'it has the wrong parts')
+    const half = buildHalf(plan), halves = [half, moved(half, otherHalf)], into = solid => halves.reduce((sum, s) => sum + measureVolume(intersect(solid, s)), 0)
+    need(into(buildBase(plan, [], true)) < 0.01 && into(moved(half, otherHalf)) - measureVolume(half) < 0.01, 'the base or halves overlap')
+    for (const piece of ringPieces(plan)) {
+      const at = by => moved(piece, ([x, y, z]) => [x, y + by, z])
+      if (hold === 'clamps') need(into(at(0.5)) < 0.01 && into(at(-3)) > 10, 'the clamps do not go on and get tight')
+      else need(into(piece) < 1, `the ring is ${into(piece).toFixed(1)} mm³ into the halves`)
+    }
+    if (hold === 'clips') need(plan.legs + plan.top - FIN.under >= clipWide, 'a clip is wider than the fins')
+    if (hold === 'printed') need(measureBoundingBox(ringPieces(plan)[0])[1][1] < plan.top, 'the ring is higher than the halves')
+    need(plan.gap === real.gap, 'it does not fit as the real one does')
+    need(arrangeOnPlates(parts.map(p => p.solid), { width: 250, depth: 250, gap: 4 }).length === 1, 'it takes more than one plate')
+  }
+  return problems
+}
+
+/** A rectangular mold: the same things as for a round one. See checkClips for its fins. */
+function checkRectangle(name, dice, settings, font, brief) {
+  const problems = [], need = (ok, message) => { if (!ok) problems.push(`${name}, rectangle, ${settings.side} mm: ${message}`) }
+  const { intersect } = jscad.booleans
+  const plan = planMold(dice, { ...settings, shape: 'rectangle' })
+  const { radius, flat, depth, top, keys: keyList, keyHigh, inset, legs } = plan
+  const points = solid => geom3.toPolygons(solid).flatMap(p => poly3.toPoints(p))
+  const out = ([x, , z]) => outAt(flat, x, z)
+  const least = (list, of) => list.reduce((a, p) => Math.min(a, of(p)), Infinity), most = (list, of) => -least(list, p => -of(p))
+
+  // The dice: away from the walls and each other
+  const solids = plan.dice.map((p, i) => moved(buildDieSolid({ ...dice[i], pose: null }), p.place))
+  const outlines = solids.map(s => outlineAround(points(s).map(([x, , z]) => [x, z])))
+  solids.forEach((solid, i) => {
+    const what = `${dice[i].diceType}/${dice[i].diceShape ?? 'standard'}`, inside = points(solid)
+    need(measureVolume(solid) > 0 && Math.abs(least(inside, p => p[1])) < 0.01 && most(inside, p => p[1]) <= depth - settings.beyond + 0.01, `${what} does not stand where it should`)
+    for (const [k, half] of flat.entries()) need(most(inside, p => Math.abs(p[2 * k])) <= half + radius - settings.side + 0.02, `${what} is too near the wall`)
+    outlines.slice(0, i).forEach(other => {
+      let gap = -Infinity
+      for (let a = 0; a < 360; a += 0.1) {
+        const [u, v] = [Math.cos(a * Math.PI / 180), Math.sin(a * Math.PI / 180)], along = list => list.map(([x, z]) => x * u + z * v)
+        gap = Math.max(gap, Math.min(...along(outlines[i])) - Math.max(...along(other)))
+      }
+      need(gap > settings.between - 0.05, `${what} is ${gap.toFixed(2)} mm from another die`)
+    })
+  })
+  need(Math.max(...flat) + radius < 2.2 * (Math.min(...flat) + radius) || dice.length < 4, 'it is very long')
+  if (dice.length > 4) {
+    const away = d => Math.hypot((d.x[0] + d.x[1]) / 2 / (flat[0] + radius), (d.z[0] + d.z[1]) / 2 / (flat[1] + radius))
+    const [middle] = [...plan.dice].sort((a, b) => away(a) - away(b)), usualHard = plan.dice.map(d => d.hard).sort((a, b) => a - b)[Math.floor(plan.dice.length / 2)]
+    need(away(middle) > 0.3 || middle.hard <= usualHard, `the ${middle.label} in the middle is hard to pull out`)
+  }
+  if (brief) return problems
+
+  const half = buildHalf(plan, [font]), plain = buildHalf(plan), keys = buildKeyRing(plan), base = buildBase(plan, [font])
+  checkOutlines(need, plan, base, font)
+  for (const [what, s] of Object.entries({ half, plain, keys, base })) {
+    const open = openEdges(toMesh(s).triangles)
+    need(!open, `the ${what} has ${open} open edges`)
+    need(measureVolume(s) > 0, `the ${what} is inside out`)
+  }
+
+  // Volumes and marks, against the solids
+  const edge = roundRectangle(flat).map(station => { const [x, , z] = at([radius, 0], station); return [x, z] })
+  const under = (list, y) => list.reduce((sum, s) => sum + measureVolume(intersect(s, block(edge, 0, y))), 0) / 1000
+  const area = Math.abs(edge.reduce((sum, [x, z], i) => { const [u, v] = edge[(i + 1) % edge.length]; return sum + x * v - u * z }, 0)) / 2
+  const body = area * depth / 1000 - under([...solids, keys], depth)
+  need(Math.abs(body - plan.volumes.body) < 0.01 * body, `the bottom half takes ${body.toFixed(1)} ml, not ${plan.volumes.body.toFixed(1)}`)
+  const cap = area * (top - EDGE.thick - depth) / 1000 + under([keys], depth)
+  need(Math.abs(cap - plan.volumes.cap) < 0.01 * cap, `the top half takes ${cap.toFixed(1)} ml, not ${plan.volumes.cap.toFixed(1)}`)
+  need(plan.marks.some(m => m.pour === 'body') && plan.marks[0].y > EDGE.thick + keyHigh + 0.5, 'the fill marks are missing or behind the keys')
+  for (const m of plan.marks) {
+    const real = m.pour === 'body' ? area * m.y / 1000 - under([...solids, keys], m.y) : area * (m.y - EDGE.thick - depth) / 1000 + under([keys], depth)
+    need(Math.abs(real - m.ml) < 0.03 * m.ml + 0.3, `the mark for ${m.ml} ml is at ${real.toFixed(1)} ml`)
+    need(points(plain).some(p => Math.abs(p[1] - m.y) < 1e-6 && Math.abs(out(p) - radius - 0.4) < 1e-6 && Math.abs(p[0]) < 8), `the mark for ${m.ml} ml is not in the middle of the long side`)
+  }
+  const lost = measureVolume(plain) - measureVolume(half)
+  need(lost > 0.8 * plan.marks.length && lost < 12 * plan.marks.length, `the numbers take ${lost.toFixed(1)} mm³ out of the half`)
+
+  // The halves meet flat, with a tongue on one side. Its groove is the same shape, so checking that the round one fits is enough.
+  const tongue = points(half).filter(p => p[2] < -0.01), groove = points(half).filter(p => p[0] < 0 && Math.abs(p[2] - 1.72) < 1e-6)
+  const spread = list => [least(list, p => Math.abs(p[0])), most(list, p => Math.abs(p[0])), least(list, p => p[1]), most(list, p => p[1])]
+  const [t, g] = [spread(tongue), spread(groove)]
+  need(tongue.length && groove.length && tongue.every(p => p[0] > 0) && t[0] > g[0] + 0.08 && t[1] < g[1] - 0.08 && t[2] > g[2] && t[3] < g[3], 'the tongue does not fit its groove')
+  need(t[2] < -2 && t[3] > top - 2, 'the tongue does not cover the join')
+  need(t[1] + 0.12 + 0.4 < flat[0] + radius + 10.5 - 0.7 && t[0] - 0.12 - 0.4 > flat[0] + radius + 0.7, 'the wall is too thin beside the groove')
+
+  // The base and key ring, both ways up
+  const wedgeAt = y => (Math.abs(y) < EDGE.thick + settings.gap / 2 ? radius + Math.min(EDGE.out + 0.2, EDGE.thick + settings.gap / 2 - Math.abs(y)) : radius)
+  for (const turn of [p => p, baseOver]) for (const part of [base, keys].map(s => points(moved(s, turn)))) {
+    need(part.every(p => out(p) < wedgeAt(p[1]) + 1e-6) && most(part, out) > radius + EDGE.out - 0.01, 'the base or key ring does not fit its groove')
+  }
+  need(Math.abs(least(points(moved(keys, baseOver)), p => p[1]) + legs) < 1e-6 && Math.abs(least(points(half), p => p[1]) + legs) < 1e-6, 'the keys do not reach the bottom of the halves')
+  const reach = [0, 2].map(k => Math.max(...solids.map(s => most(points(s), p => Math.abs(p[k])))))
+  const thin = least(points(keys), p => Math.max(Math.abs(p[0]) - reach[0], Math.abs(p[2]) - reach[1]))
+  need(thin > THINNEST - 0.01, `the silicone is ${thin.toFixed(2)} mm thick behind the keys`)
+  need(depth - EDGE.thick - keyHigh > THINNEST - 0.01, 'there is little silicone behind the notches')
+  // One key is unlike the rest, and they all get narrower towards the ring
+  const long = keyList.map(k => k.long)
+  need(long[1] > 1.5 * Math.max(long[0], long[2], long[3]), 'no one key is clearly the widest')
+  need(inset > 1.2 && inset / keyHigh < 0.3, `the ends of the keys lean by ${inset.toFixed(1)} mm`)
+  for (const [side, { long: tip }] of keyList.entries()) {
+    const across = side % 2 ? p => p[0] : p => p[2], isThere = side % 2 ? p => (side === 1 ? p[2] : -p[2]) > flat[1] : p => (side === 0 ? p[0] : -p[0]) > flat[0]
+    const reach = y => most(points(keys).filter(p => isThere(p) && Math.abs(p[1] - y) < 1e-6 && out(p) < radius - 0.05), p => (Math.abs(across(p)) < tip / 2 + 1e-3 ? Math.abs(across(p)) : 0))
+    need(Math.abs(reach(EDGE.thick + keyHigh) - tip / 2) < 1e-3, `a key is ${(2 * reach(EDGE.thick + keyHigh)).toFixed(1)} mm wide at its tip, not ${tip.toFixed(1)}`)
+    need(tip / 2 < flat[side % 2 ? 0 : 1], 'a key goes round a corner')
+  }
+
+  // Sizes, the bed and the exploded view
+  const all = [plain, moved(plain, otherHalf)].flatMap(points)
+  plan.outer.forEach((size, k) => need(Math.abs(2 * most(all, p => Math.abs(p[2 * k])) - size) < 0.05, `is not ${size.toFixed(1)} mm across`))
+  need(most(all, p => Math.hypot(p[0], p[2])) * 2 < plan.across + 0.05, 'would not fit a pot that it says it does')
+  need(Math.abs(most(all, p => p[1]) + legs - plan.tall) < 0.01, 'is not as tall as it says')
+  need(Math.max(...plan.outer) > 250 === plan.tooBig, 'is wrong about whether it fits the bed')
+  if (!plan.tooBig) need(arrangeOnPlates(moldParts(plan, [font]).map(t => t.solid), { width: 250, depth: 250, gap: 4 }).length <= 4, 'takes a lot of plates')
+  need(explode(plan, 'body').halves > flat[1] + radius + EDGE.out + 5, 'the halves are in the way in the exploded view')
+  return problems
+}
+
+export const MOLD_PARTS = 8 // to share between processes, as many as in check-supports.mjs
+/** The label stamp: closed, rests on molds of different sizes, and its letters go into the silicone the right way round for reading */
+function checkStamp(problems, dice, usual, font) {
+  const points = s => geom3.toPolygons(s).flatMap(p => poly3.toPoints(p))
+  for (const [label, labelHigh, labelSpan] of [['ABO 8', 9, 150], ['Lava & gold, 2026', 9, 150], ['L', 5, 60], ['Ogre Bone', 14, 240], ['Q', 20, 60]]) {
+    const need = (ok, message) => { if (!ok) problems.push(`label ${label}: ${message}`) }
+    const plan = planStamp({ label, labelHigh, labelSpan }, [font])
+    need(!plan.problem, plan.problem)
+    if (plan.problem) continue
+    const stamp = buildStamp(plan, [font]), mesh = toMesh(stamp)
+    need(!openEdges(mesh.triangles) && measureVolume(stamp) > 0, 'is not closed')
+    const all = points(stamp), low = all.filter(p => p[1] < -1e-6), box = measureBoundingBox(stamp)
+    need(Math.abs(box[0][1] + STAMP.sink) < 1e-3 && Math.abs(box[1][1] - STAMP.rise - STAMP.thick) < 1e-3, 'is the wrong height')
+    need(Math.abs(box[1][0] * 2 - plan.length) < 1e-3 && plan.length >= labelSpan && plan.length <= 246, 'is the wrong length')
+    need(low.every(p => Math.abs(p[0]) < plan.least / 2 - 2.9), 'the letters are too near the wall')
+    // Between the letters and the bar only the rails are lower than it, and those are beyond the text
+    need(all.filter(p => Math.abs(p[1]) < 1e-6).every(p => Math.abs(p[0]) > plan.least / 2 - 1e-3), 'the rails are under the text')
+    need([-1, 1].every(x => [-1, 1].every(z => all.some(p => Math.abs(p[1]) < 1e-6 && p[0] * x > plan.length / 2 - 0.51 && p[2] * z > box[1][2] - 0.51))), 'a rail is missing')
+    // The L has its foot at the bottom and to the right, for someone in front looking down
+    if (label === 'L') {
+      const right = Math.max(...low.map(p => p[0])), left = Math.min(...low.map(p => p[0])), far = Math.min(...low.map(p => p[2]))
+      need(low.some(p => p[0] < left + 0.01 && p[2] < far + 0.01) && !low.some(p => p[0] > right - 0.5 && p[2] < 0), 'the letters are back to front')
+    }
+    // The back has the same label, in the same place
+    const spots = (y) => new Set(all.filter(p => Math.abs(p[1] - y) < 1e-4).map(p => `${p[0].toFixed(3)},${p[2].toFixed(3)}`)), [front, back] = [spots(-STAMP.sink), spots(box[1][1] - STAMP.back)]
+    need(front.size > 5 && front.size === back.size && [...front].every(p => back.has(p)), 'the label in the back is not the same')
+    // Every closed-in part has a hole above it: lay a grid over the top of the bar, and count the openings in it
+    const holes = [...label].reduce((n, c) => n + ({ A: 1, B: 2, O: 1, Q: 1, 8: 2, a: 1, d: 1, o: 1, g: 1, 0: 1, 6: 1, e: 1, '&': 2 }[c] ?? 0), 0)
+    const STEP = 0.1, wide = Math.floor(plan.length / STEP), deep = Math.floor(2 * box[1][2] / STEP), covered = new Uint8Array(wide * deep)
+    for (const t of mesh.triangles) {
+      const corners = t.map(id => mesh.points[id])
+      if (corners.some(p => p[1] < box[1][1] - STAMP.back - 1e-4)) continue // the label in the back is not an opening
+      const p = corners.map(([x, , z]) => [(x - box[0][0]) / STEP - 0.5, (z - box[0][2]) / STEP - 0.5])
+      const [lo, hi] = [0, 1].map(k => [Math.min(...p.map(q => q[k])), Math.max(...p.map(q => q[k]))]).reduce(([a, b], [c, d]) => [[...a, Math.max(0, Math.ceil(c))], [...b, d]], [[], []])
+      for (let v = lo[1]; v <= Math.min(hi[1], deep - 1); v++) for (let u = lo[0]; u <= Math.min(hi[0], wide - 1); u++) {
+        const w = p.map(([a, b], k) => { const [c, d] = p[(k + 1) % 3]; return (c - a) * (v - b) - (d - b) * (u - a) })
+        if (w.every(n => n >= -1e-9) || w.every(n => n <= 1e-9)) covered[v * wide + u] = 1
+      }
+    }
+    const openings = []
+    for (let from = 0; from < covered.length; from++) {
+      if (covered[from]) continue
+      let size = 0
+      covered[from] = 1
+      for (const todo = [from]; todo.length;) {
+        const c = todo.pop(), u = c % wide
+        size++
+        for (const n of [u > 0 && c - 1, u < wide - 1 && c + 1, c - wide, c + wide]) if (n !== false && n >= 0 && n < covered.length && !covered[n]) { covered[n] = 1; todo.push(n) }
+      }
+      if (size > 2) openings.push(size * STEP * STEP) // less is only the edge between two triangles
+    }
+    need(openings.length === holes, `has ${openings.length} air holes, not ${holes}: ${openings.map(a => a.toFixed(2))} mm²`)
+    need(openings.every(a => a > 0.4), `an air hole is only ${Math.min(...openings).toFixed(2)} mm²`)
+    need(Math.abs(measureVolume(printedStamp(plan, [font])) - measureVolume(stamp)) < 1e-6 && arrangeOnPlates([printedStamp(plan, [font])], { width: 250, depth: 250, gap: 4 }).length === 1, 'does not print')
+  }
+  // One stamp goes on round and rectangular molds of different sizes, and is refused where it doesn't
+  const stamp = planStamp({ label: 'Lava', labelHigh: 9, labelSpan: 150 }, [font])
+  for (const shape of ['round', 'rectangle']) for (const [list, side, fits] of [[dice.slice(0, 1), 11, true], [dice, 13, true], [dice, 25, true], [dice.slice(1, 2), 13, true], [dice, 60, false]]) {
+    if (stampFits(stamp, planMold(list, { ...usual, shape, side })) !== fits) problems.push(`the label stamp ${fits ? 'does not go' : 'goes'} on a ${shape} mold for ${list.length} with ${side} mm`)
+  }
+  if (stampFits(planStamp({ label: 'A long label for one die', labelHigh: 9, labelSpan: 150 }, [font]), planMold(dice.slice(0, 1), usual))) problems.push('a long label fits a narrow mold')
+  if (!planStamp({ label: 'A label that is far too long for any bed', labelHigh: 20, labelSpan: 150 }, [font]).problem || planStamp({ label: '  ', labelHigh: 9, labelSpan: 150 }, [font])) problems.push('labels that are too long or empty are not refused')
+}
+
+/** Cap molds: the parts are closed, fit together both ways up, and hold what they say */
+export function checkMolds(font, part) {
+  const problems = []
+  const { intersect } = jscad.booleans
+  const get = useDiceStore.getState
+  const usual = { side: 13, between: 8, beyond: 5, capPercent: 100, layout: 'all', gap: 0.3 }
+  const everyShape = Object.entries(DIE_SHAPES).flatMap(([type, shapes]) => shapes.map((s, i) => [type, i ? s.id : null]))
+  const groups = [...DICE_SETS, { name: 'One D6', dice: [['d6', null]] }, { name: 'One D4', dice: [['d4', null]] }]
+  for (let i = 0; i < everyShape.length; i += 8) groups.push({ name: `Shapes ${i + 1} on`, dice: everyShape.slice(i, i + 8), brief: true })
+  const most = (list, k) => list.reduce((a, c) => Math.max(a, c[k]), -Infinity)
+  /** Radius and height of every corner of a solid, by its angle */
+  const corners = solid => geom3.toPolygons(solid).flatMap(p => poly3.toPoints(p)).map(([x, y, z]) => [Math.hypot(x, z), y, Math.atan2(z, x)])
+  for (const { name, dice: list, brief } of groups.filter((_, i) => i % MOLD_PARTS === part)) {
+    useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null })
+    get().createSet({ name, dice: list })
+    const dice = getSetDice(get())
+    for (const settings of brief ? [usual] : [usual, { ...usual, side: LEAST_SIDE, between: THINNEST, beyond: THINNEST, capPercent: 50, gap: 0.1 }, { ...usual, side: 20, capPercent: 75, gap: 0.6 }]) {
+      const need = (ok, message) => { if (!ok) problems.push(`${name}, ${settings.side} mm: ${message}`) }
+      const plan = planMold(dice, settings)
+      const { radius, depth, top } = plan
+      const solids = plan.dice.map((p, i) => moved(buildDieSolid({ ...dice[i], pose: null }), p.place))
+      const flat = solids.map(s => outlineAround(corners(s).map(([r, , a]) => [r * Math.cos(a), r * Math.sin(a)])))
+      solids.forEach((solid, i) => {
+        const what = `${dice[i].diceType}/${dice[i].diceShape ?? 'standard'}`
+        const [lo, hi] = measureBoundingBox(solid)
+        need(measureVolume(solid) > 0, `${what} is mirrored`)
+        need(Math.abs(measureVolume(solid) - plan.dice[i].volume) < 0.01 * plan.dice[i].volume, `${what} has the wrong volume`)
+        need(Math.abs(lo[1]) < 0.01 && hi[1] <= depth - settings.beyond + 0.01, `${what} is at the wrong height`)
+        need(Math.max(...corners(solid).map(c => c[0])) <= radius - settings.side + 0.01, `${what} is too near the wall`)
+        need(geom3.toPolygons(solid).some(p => poly3.plane(p)[1] < -0.9999 && poly3.measureArea(p) > 1), `${what} is not flat on the tape`)
+        // Some straight line between two dice leaves the gap asked for
+        flat.slice(0, i).forEach(other => {
+          let gap = -Infinity
+          for (let a = 0; a < 360; a += 0.1) {
+            const [u, v] = [Math.cos(a * Math.PI / 180), Math.sin(a * Math.PI / 180)], along = list => list.map(([x, z]) => x * u + z * v)
+            gap = Math.max(gap, Math.min(...along(flat[i])) - Math.max(...along(other)))
+          }
+          need(gap > settings.between - 0.05, `${what} is ${gap.toFixed(2)} mm from another die`)
+        })
+      })
+      const filled = plan.dice.reduce((sum, d) => sum + Math.PI * Math.max(...d.silhouette.flatMap(p => d.silhouette.map(q => Math.hypot(p[0] - q[0], p[1] - q[1])))) ** 2 / 4, 0)
+      need(plan.dice.length < 3 || filled / (Math.PI * (radius - settings.side + settings.between / 2) ** 2) > 0.3, `the dice only fill ${(100 * filled / (Math.PI * (radius - settings.side) ** 2)).toFixed(0)}% of the mold`)
+      // Whatever is in the middle is about as easy to pull out as any
+      if (dice.length > 4) {
+        const out = d => Math.hypot((d.x[0] + d.x[1]) / 2, (d.z[0] + d.z[1]) / 2)
+        const [middle] = [...plan.dice].sort((a, b) => out(a) - out(b)), least = Math.min(...plan.dice.map(d => d.hard))
+        need(out(middle) > 0.4 * (radius - settings.side) || middle.hard < least + 0.6, `the ${middle.label} in the middle is hard to pull out, ${middle.hard.toFixed(1)} mm against ${least.toFixed(1)}`)
+      }
+      problems.push(...checkRectangle(name, dice, settings, font, brief))
+      if (brief) continue
+
+      const half = buildHalf(plan, [font]), ring = buildScrewRing(plan), keys = buildKeyRing(plan), base = buildBase(plan, [font])
+      for (const [what, s] of Object.entries({ half, ring, keys, base })) {
+        need(!openEdges(toMesh(s).triangles), `the ${what} has open edges`)
+        need(measureVolume(s) > 0, `the ${what} is inside out`)
+      }
+      // Volumes, against the shape each should be
+      const pours = plan.volumes.body + plan.volumes.cap + plan.dice.reduce((sum, d) => sum + d.volume, 0) / 1000
+      need(Math.abs(pours - Math.PI * radius ** 2 * (top - EDGE.thick) / 1000) < 1e-6, 'the two pours do not fill the mold')
+      const cylinder = moved(jscad.primitives.cylinder({ radius, height: 60, segments: 240 }), ([x, y, z]) => [x, z, -y])
+      const inPour = measureVolume(intersect(keys, cylinder))
+      const said = (Math.PI * radius ** 2 * depth - plan.dice.reduce((sum, d) => sum + d.volume, 0)) - plan.volumes.body * 1000
+      need(Math.abs(inPour - said) < 0.04 * said, `the key ring takes up ${inPour.toFixed(0)} mm³, not ${said.toFixed(0)}`)
+
+      // The fill marks: in order, clear of everything, cut where they say, and at the volume of the real shapes below them
+      const lines = [...plan.marks.map(m => m.y), depth, top].sort((a, b) => a - b)
+      need(plan.marks.every((m, i) => !i || m.y > plan.marks[i - 1].y) && lines.every((y, i) => !i || y - lines[i - 1] > 1.9), 'the fill marks are too close together')
+      need(plan.marks.some(m => m.pour === 'body') && plan.marks[0].y > EDGE.thick + plan.keyHigh + 0.5, 'the fill marks are missing or behind the keys')
+      const plain = buildHalf(plan), cutIn = corners(half), marked = corners(plain) // without the numbers
+      for (const m of plan.marks) {
+        const there = marked.filter(c => Math.abs(c[1] - m.y) < 1e-6 && c[0] > radius + 0.05 && c[0] < radius + 1)
+        need(there.length > 0 && there.every(c => Math.abs(c[2] - Math.PI / 2) * radius < 10), `the mark for ${m.ml} ml is not in the middle of the half`)
+        need((m.pour === 'body') === (m.y < depth), `the mark for ${m.ml} ml is on the wrong side of the line`)
+      }
+      // Beside each is its number, as deep as the mark, and nothing else is changed
+      const digits = plan.marks.map(m => cutIn.filter(c => Math.abs(c[1] - m.y) < 2.2 && Math.abs(c[2] - Math.PI / 2) * radius > 7.5 && Math.abs(c[2] - Math.PI / 2) * radius < 20 && c[0] > radius + 0.25 && c[0] < radius + 0.7))
+      digits.forEach((d, i) => need(d.length > 8 && Math.max(...d.map(c => c[1])) - Math.min(...d.map(c => c[1])) > 3.5, `there is no number for ${plan.marks[i].ml} ml`))
+      const lost = measureVolume(plain) - measureVolume(half), count = plan.marks.map(m => String(m.ml).length).reduce((a, b) => a + b, 0)
+      need(lost > 0.8 * count && lost < 3.5 * count, `the numbers take ${lost.toFixed(1)} mm³ out of the half, for ${count} digits`)
+      for (const m of [plan.marks[0], plan.marks.findLast(k => k.pour === 'body')]) {
+        const slab = jscad.primitives.cuboid({ size: [400, m.y, 400], center: [0, m.y / 2, 0] })
+        const taken = [...solids, intersect(keys, cylinder)].reduce((sum, s) => sum + measureVolume(intersect(s, slab)), 0)
+        const real = (Math.PI * radius ** 2 * m.y - taken) / 1000
+        need(Math.abs(real - m.ml) < 0.03 * m.ml + 0.3, `the mark for ${m.ml} ml is at ${real.toFixed(1)} ml`)
+      }
+      for (const m of plan.marks.filter(k => k.pour === 'cap')) {
+        const real = (Math.PI * radius ** 2 * (m.y - EDGE.thick - depth) + inPour) / 1000
+        need(Math.abs(real - m.ml) < 0.03 * m.ml + 0.3, `the top half's mark for ${m.ml} ml is at ${real.toFixed(1)} ml`)
+      }
+
+      // The halves meet flat, one's tongue inside the other's groove
+      const points = geom3.toPolygons(half).flatMap(p => poly3.toPoints(p))
+      const beyond = points.filter(p => p[2] < -0.01), into = points.filter(p => p[0] < 0 && Math.abs(p[2] - 1.72) < 1e-6)
+      need(beyond.length > 0 && beyond.every(p => p[0] > 0 && p[2] > -1.61), 'the tongue is not on one side only')
+      // Its tip, at its inner and outer edge, is inside the groove all the way down
+      const edges = list => {
+        const unique = [...new Map(list.map(p => [`${p[0].toFixed(3)},${p[1].toFixed(3)}`, [Math.abs(p[0]) - radius, p[1]]])).values()].sort((a, b) => a[1] - b[1])
+        const [low, high] = [unique[0][1], unique.at(-1)[1]]
+        const inner = [], outer = []
+        for (let k = 0; k < unique.length; k += 2) { const pair = [unique[k], unique[k + 1]].sort((a, b) => a[0] - b[0]); inner.push(pair[0]); outer.push(pair[1]) }
+        const at = (line, y) => { const k = Math.max(1, line.findIndex(p => p[1] >= y)), [a, b] = [line[k - 1], line[k]]; return b[1] === a[1] ? a[0] : a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) }
+        return { count: unique.length, low, high, inner: y => at(inner, y), outer: y => at(outer, y) }
+      }
+      const tongue = edges(beyond), groove0 = edges(into)
+      need(tongue.count === 8 && groove0.count === 8, `the tongue has ${tongue.count} corners and its groove ${groove0.count}`)
+      need(tongue.low > groove0.low && tongue.high < groove0.high, 'the tongue is longer than its groove')
+      for (let y = tongue.low; y <= tongue.high; y += 0.25) {
+        const [a, b, c, d] = [groove0.inner(y), tongue.inner(y), tongue.outer(y), groove0.outer(y)]
+        need(b - a > 0.08 && b - a < 0.25 && d - c > 0.08 && d - c < 0.25, `the tongue does not fit its groove at ${y.toFixed(1)} mm`)
+        // and leaves the groove for the base, the inside and the outside some wall, counting its wider mouth
+        const inside = Math.abs(y) < EDGE.thick + settings.gap / 2 ? Math.min(EDGE.out + 0.2, EDGE.thick + settings.gap / 2 - Math.abs(y)) : 0
+        const outside = 4 + (y < 3 ? 5 : y <= 13 ? bodyOutside(0, y) : 0)
+        need(a - 0.4 - inside > 0.7 && outside - d - 0.4 > 0.7, `the wall is too thin beside the groove at ${y.toFixed(1)} mm`)
+      }
+      need(tongue.low < -2 && tongue.high > top - 2, `the tongue only covers ${tongue.low.toFixed(1)} to ${tongue.high.toFixed(1)} mm of the join`)
+
+      const least = (list, k) => list.reduce((a, c) => Math.min(a, c[k]), Infinity)
+      // The wedge of the base and key ring is in its groove both ways up, with only the gap round it
+      const groove = y => (Math.abs(y) < EDGE.thick + settings.gap / 2 ? radius + Math.min(EDGE.out + 0.2, EDGE.thick + settings.gap / 2 - Math.abs(y)) : radius)
+      for (const [way, turn] of [['the right way up', p => p], ['turned over', baseOver]]) {
+        const all = [...corners(moved(base, turn)), ...corners(moved(keys, turn))]
+        need(all.every(([r, y]) => r < groove(y) + 1e-6), `the base and key ring do not fit ${way}`)
+        need([base, keys].every(part => corners(moved(part, turn)).some(([r]) => r > radius + EDGE.out - 0.01)), `the base and key ring are not held ${way}`)
+      }
+      const floor = least(corners(half), 1)
+      need(Math.abs(least(corners(moved(keys, baseOver)), 1) - floor) < 1e-6, 'the keys do not reach the bottom of the halves when they are turned over')
+      need(Math.abs(least(corners(base), 1) + EDGE.thick) < 1e-6 && floor < -EDGE.thick - 1, 'the base is too thick')
+      // The base is plain and flat on both sides, so that the cap faces are level with the silicone
+      const area = (list, y) => list.filter(p => poly3.toPoints(p).every(q => Math.abs(q[1] - y) < 1e-6)).reduce((sum, p) => sum + poly3.measureArea(p), 0)
+      const disc = r => 120 * r * r * Math.sin(Math.PI / 60) / 2, faces = [base, buildOutlines(plan, [font])].flatMap(s => geom3.toPolygons(s))
+      need(Math.abs(area(faces, 0) - disc(radius + EDGE.out)) < 0.5 && Math.abs(area(faces, -EDGE.thick) - disc(radius)) < 0.5, 'the base is not flat')
+      checkOutlines(need, plan, base, font)
+      need(Math.abs(Math.max(...corners(base).map(c => c[1]))) < 1e-6 && Math.abs(Math.min(...corners(keys).map(c => c[1]))) < 1e-6, 'the tape is not flat between the base and key ring')
+      const inner = y => corners(keys).filter(c => Math.abs(c[1] - y) < 1e-6 && c[0] < radius - 1).reduce((a, c) => Math.min(a, c[0]), Infinity)
+      const hook = inner(0) - inner(EDGE.thick + plan.keyHigh) // enough to hold the cap down, but not so much that the ring can't be pulled out
+      need(hook > 0.8 && hook < 2 && inner(0) > inner(EDGE.thick) + 0.1, `the keys lean by ${hook.toFixed(2)} mm`)
+      // Each key is as long as it should be at its tip, and narrower by the same at each end where it meets the ring
+      const ends = y => corners(keys).filter(c => Math.abs(c[1] - y) < 1e-6 && c[0] < radius - 0.05).map(c => c[2] * 180 / Math.PI)
+      const tips = ends(EDGE.thick + plan.keyHigh), inset = keyInset(radius, plan.keyHigh)
+      for (const [a, arc] of KEYS.each) {
+        const reach = list => Math.max(...list.map(t => Math.abs(((t - a + 900) % 360) - 180)).filter(t => t < arc / 2 + 10))
+        need(Math.abs(reach(tips) - arc / 2) < 0.01, `the key at ${a} degrees is ${(2 * reach(tips)).toFixed(1)} degrees long at its tip`)
+        const root = arc / 2 - inset / radius * 180 / Math.PI
+        need(ends(EDGE.thick).some(t => Math.abs(Math.abs(((t - a + 900) % 360) - 180) - root) < 0.01), `the key at ${a} degrees does not get narrower`)
+      }
+      need(inset > 1.2 && inset / plan.keyHigh < 0.3, `the ends of the keys lean by ${inset.toFixed(1)} mm`)
+      need(depth - EDGE.thick - plan.keyHigh > THINNEST - 0.01, 'there is little silicone behind the notches')
+      const thin = corners(keys).reduce((a, c) => Math.min(a, c[0]), Infinity) - Math.max(...solids.flatMap(s => corners(s).map(c => c[0])))
+      need(thin > THINNEST - 0.01, `the silicone is ${thin.toFixed(2)} mm thick behind the keys`)
+      need(Math.abs(Math.max(...corners(keys).map(c => c[1])) - EDGE.thick - plan.keyHigh) < 1e-6, 'the keys are not as high as they say')
+
+      // The block stands on the turned base with the cap faces on top, and room above for the cap
+      solids.forEach(s => {
+        const over = moved(s, blockOver(plan)), hi = measureBoundingBox(over)[1][1]
+        need(measureVolume(over) > 0 && Math.abs(hi - EDGE.thick - depth) < 0.01, 'a cap face is not on top of the turned block')
+      })
+      need(depth >= 25 && plan.cap >= 25 && plan.cap <= depth + 1e-9, `the halves are ${depth.toFixed(1)} and ${plan.cap.toFixed(1)} mm thick`)
+      need(Math.abs(top - EDGE.thick - depth - plan.cap) < 1e-9 && plan.cap >= Math.max(25, depth * settings.capPercent / 100) - 1e-9, 'the top half is too thin')
+      // Pulled apart for the exploded view, nothing touches, and it stacks up in order
+      for (const pour of ['body', 'cap']) {
+        const apart = explode(plan, pour), turn = pour === 'cap' ? baseOver : p => p, over = pour === 'cap' ? blockOver(plan) : p => p
+        const span = (list, by) => list.reduce(([lo, hi], s) => { const [a, b] = measureBoundingBox(s); return [Math.min(lo, a[1] + by), Math.max(hi, b[1] + by)] }, [Infinity, -Infinity])
+        const stack = [span([moved(base, turn)], apart.base), span([moved(keys, turn)], apart.keys)]
+        if (pour === 'cap') stack.reverse()
+        stack.push(span(solids.map(s => moved(s, over)), apart.dice), span([ring], apart.screw))
+        need(stack.every(([lo], i) => !i || lo > stack[i - 1][1] + 5), `the ${pour} parts overlap in the exploded view`)
+        need(apart.halves > radius + EDGE.out + 5, 'the halves are in the way in the exploded view')
+      }
+      const outer = [half, ring].flatMap(s => corners(s))
+      const reach = 2 * most(outer, 0)
+      need(Math.abs(reach - plan.across) < 0.2, `is ${reach.toFixed(1)} mm across, not ${plan.across.toFixed(1)}`)
+      need(Math.abs(most(outer, 1) - least(outer, 1) - plan.tall) < 0.01, 'is not as tall as it says')
+      const plates = arrangeOnPlates(moldParts(plan, [font]).map(t => t.solid), { width: 250, depth: 250, gap: 4 })
+      need(plates.length <= 4, `takes ${plates.length} plates`)
+    }
+  }
+  if (part) return problems
+  checkThread(problems)
+  // A ring too wide for the bed is in two halves, with keys that hold them together
+  {
+    useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null })
+    get().createSet({ name: 'Wide', dice: DICE_SETS[0].dice })
+    const dice = getSetDice(get()), at = side => planMold(dice, { ...usual, side })
+    let side = 20
+    while (!at(side).isSplit && side < 200) side += 1
+    if (at(side - 1).isSplit || at(side).tooBig || !at(side + 30).tooBig) problems.push('is wrong about what fits the bed')
+    if (arrangeOnPlates(moldParts(at(side - 1), [font]).map(t => t.solid), { width: 250, depth: 250, gap: 4 }).length > 6) problems.push('the widest mold in one piece takes too many plates')
+    let widest = side
+    while (!at(widest + 1).tooBig) widest += 1
+    for (const plan of [at(side), at(widest)]) {
+      const what = `the split ring for ${plan.radius.toFixed(0)} mm`
+      const half = buildRingHalf(plan), key = buildRingKey(plan), other = moved(half, otherHalf)
+      for (const [name, s] of Object.entries({ half, key })) {
+        if (openEdges(toMesh(s).triangles)) problems.push(`${what}: the ${name} has open edges`)
+        if (!(measureVolume(s) > 0)) problems.push(`${what}: the ${name} is inside out`)
+      }
+      // The halves only meet at the join, and the key is in both without touching either, but can't be pulled through them
+      if (corners(half).some(([r, , a]) => r * Math.sin(a) < -1e-6)) problems.push(`${what}: the halves overlap`)
+      const clash = measureVolume(intersect(key, half)) + measureVolume(intersect(key, other))
+      if (clash > 0.01) problems.push(`${what}: the key is ${clash.toFixed(2)} mm³ into the halves`)
+      const pulled = measureVolume(intersect(key, moved(half, ([x, y, z]) => [x, y, z + 0.6])))
+      if (pulled < 5) problems.push(`${what}: the key does not hold the halves together`)
+      const lost = (measureVolume(buildScrewRing(plan)) - 2 * measureVolume(half)) / 1000
+      if (lost > 0) problems.push(`${what}: is missing ${lost.toFixed(1)} ml of the ring`)
+      const reach = 2 * most(corners(half), 0)
+      if (Math.abs(reach - plan.across) > 0.2) problems.push(`${what}: is ${reach.toFixed(1)} mm across, not ${plan.across.toFixed(1)}`)
+      arrangeOnPlates(moldParts(plan, [font]).map(t => t.solid), { width: 250, depth: 250, gap: 4 }) // throws if any part is too big
+    }
+  }
+  // One key is unlike the rest, and turned any other way the keys land outside their notches
+  {
+    const keyed = (d, turn) => KEYS.each.some(([a, arc]) => Math.abs((((d - a - turn) % 360) + 540) % 360 - 180) < arc / 2)
+    for (let turn = 5; turn <= 355; turn++) {
+      let out = 0
+      for (let d = 0; d < 360; d++) if (keyed(d + 0.5, turn) && !keyed(d + 0.5, 0)) out++
+      if (out < 5) problems.push(`the cap also fits turned by ${turn} degrees`)
+    }
+    const arcs = KEYS.each.map(k => k[1]), widest = Math.max(...arcs)
+    if (arcs.filter(a => a > widest / 1.5).length !== 1) problems.push('no one key is clearly the widest')
+  }
+  // Dice that taper or have straight sides are easier than any that bulge
+  {
+    useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null })
+    get().createSet({ name: 'Order', dice: ['d4', 'd6', 'd8', 'd10', 'd12', 'd20'].map(t => [t, null]) })
+    const [d4, d6, ...rest] = planMold(getSetDice(get()), usual).dice.map(d => d.hard)
+    if (!(d4 < d6 && rest.every(h => h > d6))) problems.push(`thinks dice are this hard to pull out: ${[d4, d6, ...rest].map(h => h.toFixed(1))}`)
+  }
+
+  // The cap face, sizes and layout
+  useDiceStore.setState({ diceType: null, designs: {}, lastShapes: {}, activeMember: null, dieSet: null })
+  get().createSet({ name: 'Mine', dice: [['d6', null], ['d20', null], ['d4', null]] })
+  const dice = getSetDice(get())
+  dice.forEach(d => {
+    const [p] = planMold([d], usual).dice, i = p.cap
+    const { faceDescriptors } = describeDie({ ...d, pose: null })
+    if (faceDescriptors[i].vertices.some(v => Math.abs(p.place(v)[1]) > 0.01)) problems.push(`${d.diceType} face ${i} is not the one on the tape`)
+  })
+  // The lowest number is on the cap
+  const lowest = planMold(dice, usual).dice.map((p, i) => Math.max(...dice[i].faces[p.cap].texts.map(t => parseFloat(t.text))))
+  if (String(lowest) !== '1,1,3') problems.push(`the cap forms the faces ${lowest}`)
+  checkStamp(problems, dice, usual, font)
+  const own = planMold([dice[0]], usual, { [dice[0].id]: { height: 20, width: 20 * Math.SQRT2 } })
+  if (Math.abs(own.dice[0].height - 20) > 0.01 || Math.abs(own.dice[0].volume - 8000) > 1) problems.push(`a 20 mm die comes out ${own.dice[0].height} mm tall, ${own.dice[0].volume} mm³`)
+  if (planMolds(dice, { ...usual, layout: 'each' }).length !== 3 || planMolds(dice, usual).length !== 1) problems.push('makes the wrong number of molds')
+  if (!planMold(dice, { ...usual, potDiameter: 60 }).tooWide || planMold(dice, { ...usual, potDiameter: 400 }).tooWide || !planMold(dice, { ...usual, potHeight: 20 }).tooTall) problems.push('is wrong about what fits a pressure pot')
   return problems
 }

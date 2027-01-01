@@ -56,7 +56,11 @@ async function checkFonts(out, files) {
 }
 
 /** Everything that isn't about one shape, font or case */
+const MOLD_PARTS = 8
 const BASICS = [
+  // First, as they take longest
+  ...Array.from({ length: MOLD_PARTS }, (_, part) => [`cap molds, part ${part + 1}`, (m, font) => (m.MOLD_PARTS === MOLD_PARTS ? m.checkMolds({ ...font, name: 'Arimo' }, part) : ['are not all checked'])]),
+  ...['round', 'rectangle'].map(shape => [`${shape} molds with clips`, (m, font) => m.checkClipMolds({ ...font, name: 'Arimo' }, shape)]),
   ['editing all faces', (m, font) => m.checkAllFaces(font)],
   ['building a set', m => m.checkSetBuilding()],
   ['saving sets', (m, font) => m.checkSavedSets(font)],

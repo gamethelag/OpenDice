@@ -26,12 +26,31 @@ export function buildSimpleThreeGeometry(jscadGeom) {
   return geo
 }
 
+/** A solid as triangles that share the corners which are in the same place */
+function joinCorners(solid) {
+  const points = [], triangles = [], known = new Map()
+  const idOf = p => {
+    const key = p.map(v => Math.round(v * 1e4)).join()
+    if (!known.has(key)) known.set(key, points.push(p) - 1)
+    return known.get(key)
+  }
+  for (const polygon of geom3.toPolygons(solid)) {
+    const ids = poly3.toPoints(polygon).map(idOf)
+    for (let i = 1; i < ids.length - 1; i++) {
+      const t = [ids[0], ids[i], ids[i + 1]]
+      if (new Set(t).size === 3) triangles.push(t)
+    }
+  }
+  return { points, triangles }
+}
+
 /**
  * The edges of a solid where it bends by more than this angle. Cuts divide flat
  * faces into pieces whose corners don't meet, which would show as lines across them.
+ * `isTidy` is for solids whose corners nearly all meet already, which is many times quicker.
  */
-export function outlineOf(solid, degrees) {
-  const { points, triangles } = toMesh(solid)
+export function outlineOf(solid, degrees, isTidy = false) {
+  const { points, triangles } = isTidy ? joinCorners(solid) : toMesh(solid)
   const sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]]
   const facing = [], sides = new Map(), longest = []
   triangles.forEach((ids, t) => {

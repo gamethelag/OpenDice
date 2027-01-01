@@ -6,8 +6,12 @@ import { useViewport } from './hooks/useViewport.js'
 import { useFaceTextures } from './hooks/useFaceTextures.js'
 import { useCasePreview } from './hooks/useCasePreview.js'
 import { useSetView } from './hooks/useSetView.js'
+import { useMoldPreview } from './mold/useMoldPreview.js'
 import { useSolidRebuild } from './hooks/useSolidRebuild.js'
-import { exportDiceSTL, exportBlankSTL, buildDieToPrint, buildBlankToPrint, exportPlates, exportCaseSTL, exportHingeTestSTL, exportRingSTL } from './export/exportSTL.js'
+import { exportDiceSTL, exportBlankSTL, buildDieToPrint, buildBlankToPrint, exportPlates, exportThings, exportParts, exportCaseSTL, exportHingeTestSTL, exportRingSTL } from './export/exportSTL.js'
+import { moldParts, fitTestParts, clampParts, MOLD_COLORS } from './mold/moldParts.js'
+import { printedStamp } from './mold/labelStamp.js'
+import { BED, planFitTest } from './mold/moldPlan.js'
 import { Layout } from './components/Layout.jsx'
 import { Header } from './components/Header.jsx'
 import { ViewportPanel } from './components/ViewportPanel.jsx'
@@ -47,8 +51,8 @@ export default function App() {
   const saveSetToLibrary = useDiceStore(s => s.saveSetToLibrary)
   const [chosenStep, setStep] = useState('die')
   const isSet = useDiceStore(s => Boolean(s.dieSet && s.activeMember))
-  const onlyCase = useDiceStore(s => Boolean(s.dieSet?.owned && s.activeMember)) // for real dice
-  const step = onlyCase ? 'case' : chosenStep === 'case' && !isSet ? 'export' : chosenStep
+  const isOwned = useDiceStore(s => Boolean(s.dieSet?.owned && s.activeMember)) // for real dice
+  const step = isOwned ? (chosenStep === 'mold' ? 'mold' : 'case') : chosenStep === 'case' && !isSet ? 'export' : chosenStep
   const [exportResult, setExportResult] = useState(null)
   const [isExporting, setIsExporting] = useState(false)
   const [fontsReady, setFontsReady] = useState(false)
@@ -60,7 +64,7 @@ export default function App() {
 
   const viewSet = useDiceStore(s => s.viewSet)
   const setViewSet = useDiceStore(s => s.setViewSet)
-  const canViewSet = isSet && !onlyCase && step !== 'supports' && step !== 'case'
+  const canViewSet = isSet && !isOwned && step !== 'supports' && step !== 'case' && step !== 'mold'
 
   const goToStep = useCallback((next) => {
     setStep(next)
@@ -73,10 +77,10 @@ export default function App() {
   // Clicking a face opens it for editing; clicking it again deselects it.
   // While arranging supports it does nothing, so that the view stays put. Real dice can't be edited.
   const handleFaceClick = useCallback((fi) => {
-    if (step === 'supports' || onlyCase) return false
+    if (step === 'supports' || isOwned) return false
     if (step !== 'faces') goToStep('faces')
     setSelectedFace(fi === selectedFaceIndex ? null : fi)
-  }, [setSelectedFace, selectedFaceIndex, step, goToStep, onlyCase])
+  }, [setSelectedFace, selectedFaceIndex, step, goToStep, isOwned])
 
   const saveDiceToLibrary = useDiceStore(s => s.saveDiceToLibrary)
 
@@ -150,6 +154,7 @@ export default function App() {
 
   useSetView({ active: viewSet && canViewSet && fontsReady, showCase, loadedFonts })
   useCasePreview({ active: step === 'case' && fontsReady, showCase, loadedFonts })
+  useMoldPreview({ active: step === 'mold' && fontsReady, showCase, loadedFonts })
 
   useEffect(() => {
     const stops = [startHistory(useDiceStore), listenForUndo()]
@@ -244,9 +249,40 @@ export default function App() {
     }
   }
 
+  const exportMoldParts = async (save, isStamp) => {
+    if (isExporting) return
+    setIsExporting(true)
+    setExportResult(null)
+    await new Promise(r => setTimeout(r, 30))
+    try {
+      const bed = { bed: BED, plateWidth: BED - 6, plateDepth: BED - 6, plateGap: 4 }
+      const files = await save(bed)
+      setExportResult({ isStamp, message: `Downloaded ${files.join(' and ')}` })
+    } catch (e) {
+      console.error('Mold export failed:', e)
+      setExportResult({ isStamp, error: true, message: `The ${isStamp ? 'stamp' : 'mold'} could not be exported: ${e.message ?? e}` })
+    } finally {
+      setIsExporting(false)
+    }
+  }
+  const handleExportMold = (plans, name, format) => exportMoldParts(bed => {
+    const things = plans.flatMap((p, i) => moldParts(p, loadedFonts, format === 'stl').map(t => {
+      const named = text => (plans.length > 1 ? `${dieName(p.of[0])} ${i + 1}, ${text.toLowerCase()}` : text)
+      return { ...t, name: named(t.name), kind: named(t.kind) }
+    }))
+    return format === 'stl' ? exportParts(things, bed, name) : exportThings(things, MOLD_COLORS, bed, name)
+  }, false)
+  const handleExportClamps = (plan, name, format) => exportMoldParts(bed =>
+    (format === 'stl' ? exportParts(clampParts(plan), bed, name) : exportThings(clampParts(plan), MOLD_COLORS, bed, name)), false)
+  const handleExportFitTest = (plan, format) => exportMoldParts(bed => {
+    const things = fitTestParts(planFitTest(plan)), name = `Cap mold fit test, ${plan.isClamped ? 'clamps' : plan.isClipped ? 'clips' : `${plan.gap} mm thread gap`}`
+    return format === 'stl' ? exportParts(things, bed, name) : exportThings(things, MOLD_COLORS, bed, name)
+  }, false)
+  const handleExportStamp = stamp => exportMoldParts(bed => exportPlates([printedStamp(stamp, loadedFonts)], bed, `${stamp.text.replace(/[\\/:*?"<>|]/g, '-')}, label stamp`, 0), true)
+
   return (
     <Layout
-      start={showStart && <StartScreen />}
+      start={showStart && <StartScreen onStep={goToStep} />}
       header={<Header />}
       panel={
         <StepPanel
@@ -258,6 +294,10 @@ export default function App() {
             onExport: handleExport,
             onExportSet: handleExportSet,
             onExportCase: handleExportCase,
+            onExportMold: handleExportMold,
+            onExportClamps: handleExportClamps,
+            onExportFitTest: handleExportFitTest,
+            onExportStamp: handleExportStamp,
             onSaveSet: saveSetToLibrary,
             onSave: () => saveDiceToLibrary(`${dieName(die)}, ${sizeInMM} mm`, getThumbnail()),
           }}
